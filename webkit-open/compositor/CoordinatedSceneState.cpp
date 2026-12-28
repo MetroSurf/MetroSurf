@@ -28,7 +28,10 @@
 
 #if USE(COORDINATED_GRAPHICS)
 #include <WebCore/CoordinatedPlatformLayer.h>
+#include <WebCore/TextureMapperLayer.h>
+#include <atomic>
 #include <wtf/MainThread.h>
+#include <wtf/MonotonicTime.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -118,6 +121,7 @@ void CoordinatedSceneState::commitPendingLayers()
     Locker pendingLayersLock { m_pendingLayersLock };
     while (!m_pendingLayersToRemove.isEmpty()) {
         auto layer = m_pendingLayersToRemove.takeAny();
+        m_uncoveredRect.unite(layer->drawnRect());
         layer->invalidateTarget();
     }
 
@@ -125,8 +129,13 @@ void CoordinatedSceneState::commitPendingLayers()
         m_committedLayers = WTF::move(m_pendingLayers);
 }
 
-void CoordinatedSceneState::flushCompositingState(const OptionSet<CompositionReason>& reasons, bool useSkia)
+#if defined(METROSURF)
+__declspec(dllexport) std::atomic<unsigned> g_commitUs[3];
+#endif
+
+bool CoordinatedSceneState::flushCompositingState(const OptionSet<CompositionReason>& reasons, bool useSkia, Seconds tileBudget, const FloatRect& screen, Seconds screenBudget, bool updatesWholeScreen, bool* screenIsFilled, bool onlyUrgentTiles, bool contentHasMoved)
 {
+    auto commitStart = MonotonicTime::now();
     commitPendingLayers();
 
     {
@@ -137,15 +146,87 @@ void CoordinatedSceneState::flushCompositingState(const OptionSet<CompositionRea
     }
 
     Vector<Ref<CoordinatedPlatformLayer>, 16> layersWithPendingTileUpdates;
+    g_commitUs[0] = (MonotonicTime::now() - commitStart).microsecondsAs<unsigned>();
+    Seconds slowestLayer;
     m_rootLayer->flushCompositingState(reasons, useSkia);
     for (auto& layer : m_committedLayers) {
+        auto layerStart = MonotonicTime::now();
         layer->flushCompositingState(reasons, useSkia);
+        slowestLayer = std::max(slowestLayer, MonotonicTime::now() - layerStart);
         if (layer->hasPendingBackingStoreTileUpdates())
             layersWithPendingTileUpdates.append(Ref { layer });
     }
 
+    g_commitUs[1] = (MonotonicTime::now() - commitStart).microsecondsAs<unsigned>();
+    g_commitUs[2] = slowestLayer.microsecondsAs<unsigned>();
+    if (tileBudget > 0_s && !useSkia) {
+        auto start = MonotonicTime::now();
+        if (updatesWholeScreen && !layersWithPendingTileUpdates.isEmpty() && reasons.contains(CompositionReason::RenderingUpdate))
+            m_rootLayer->ensureTarget().computeTransforms();
+        auto nearScreen = screen;
+        nearScreen.inflateY(screen.height());
+        if (contentHasMoved) {
+            bool didUpdateTile = false;
+            for (auto& layer : layersWithPendingTileUpdates)
+                layer->phoneProcessPendingBackingStoreTileUpdates(screen, false, start + screenBudget, didUpdateTile);
+            auto comingUp = screen;
+            comingUp.inflateY(screen.height() / 2);
+            auto deadline = MonotonicTime::now() + 40_ms;
+            for (auto& layer : layersWithPendingTileUpdates) {
+                if (!layer->phoneProcessPendingBackingStoreTileUpdates(comingUp, false, deadline, didUpdateTile))
+                    break;
+            }
+        }
+        if (auto uncovered = intersection(std::exchange(m_uncoveredRect, { }), screen); !uncovered.isEmpty() && !contentHasMoved) {
+            bool didUpdateTile = false;
+            for (auto& layer : layersWithPendingTileUpdates) {
+                if (!layer->phoneProcessPendingBackingStoreTileUpdates(uncovered, false, start + 60_ms, didUpdateTile))
+                    break;
+            }
+        }
+        struct Pass {
+            std::optional<FloatRect> rect;
+            bool onlyBlank;
+            Seconds budget;
+        };
+        const Pass passes[] = {
+            { screen, !updatesWholeScreen, std::max(tileBudget, screenBudget) },
+            { nearScreen, true, updatesWholeScreen ? std::max(tileBudget, 12_ms) : tileBudget + 3_ms },
+            { screen, false, tileBudget },
+            { std::nullopt, false, tileBudget },
+        };
+        bool didUpdateTile = false;
+        if (screenIsFilled)
+            *screenIsFilled = false;
+        if (onlyUrgentTiles && !updatesWholeScreen) {
+            auto urgent = screen;
+            urgent.inflateY(screen.height() * 0.3f);
+            bool hasTilesLeft = false;
+            for (auto& layer : layersWithPendingTileUpdates) {
+                if (!layer->phoneProcessPendingBackingStoreTileUpdates(urgent, true, start + screenBudget, didUpdateTile))
+                    return true;
+                hasTilesLeft = hasTilesLeft || layer->hasPendingBackingStoreTileUpdates();
+            }
+            if (screenIsFilled)
+                *screenIsFilled = true;
+            return hasTilesLeft;
+        }
+        for (auto& pass : passes) {
+            for (auto& layer : layersWithPendingTileUpdates) {
+                if (!layer->phoneProcessPendingBackingStoreTileUpdates(pass.rect, pass.onlyBlank, start + pass.budget, didUpdateTile))
+                    return true;
+            }
+            if (screenIsFilled)
+                *screenIsFilled = true;
+        }
+        return false;
+    }
+
     for (auto& layer : layersWithPendingTileUpdates)
         layer->processPendingBackingStoreTileUpdates();
+    if (screenIsFilled)
+        *screenIsFilled = true;
+    return false;
 }
 
 void CoordinatedSceneState::invalidateCommittedLayers()

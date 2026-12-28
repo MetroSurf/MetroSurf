@@ -1331,7 +1331,7 @@ ALWAYS_INLINE void clearEncodedJSValueConcurrent(EncodedJSValue& dest)
 inline JSValue JSValue::decodeConcurrent(const volatile EncodedJSValue *encodedJSValue)
 {
     for (;;) {
-        auto v = JSValue::decode(reinterpret_cast<const volatile std::atomic<EncodedJSValue>*>(encodedJSValue)->load());
+        auto v = JSValue::decode(reinterpret_cast<const volatile std::atomic<EncodedJSValue>*>(encodedJSValue)->load(std::memory_order_relaxed));
         if (v.tag() != InvalidTag)
             return v;
     }
@@ -1346,6 +1346,15 @@ inline void updateEncodedJSValueConcurrent(EncodedJSValue& dest, EncodedJSValue 
 
     auto destTag = const_cast<volatile int32_t*>(&destDesc->asBits.tag);
     auto destPayload = const_cast<volatile int32_t*>(&destDesc->asBits.payload);
+
+    if (*destTag == desc.asBits.tag) {
+        if (*destPayload == desc.asBits.payload)
+            return;
+        if (desc.asBits.tag == JSValue::CellTag)
+            WTF::storeStoreFence();
+        *destPayload = desc.asBits.payload;
+        return;
+    }
 
     *destTag = JSValue::InvalidTag;
     WTF::storeStoreFence();

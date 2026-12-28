@@ -57,6 +57,12 @@ static const unsigned maxRequestsInFlightForNonHTTPProtocols = 20;
 static const unsigned maxRequestsInFlightForNonHTTPProtocols = 10000;
 #endif
 
+#if defined(METROSURF)
+namespace WebCore {
+WEBCORE_EXPORT std::atomic<unsigned> g_imageRequestsPerHost { 128 };
+}
+#endif
+
 using namespace WebCore;
 
 WebResourceLoadScheduler& webResourceLoadScheduler()
@@ -88,7 +94,11 @@ WebResourceLoadScheduler::WebResourceLoadScheduler()
     , m_suspendPendingRequestsCount(0)
     , m_isSerialLoadingEnabled(false)
 {
+#if defined(METROSURF)
+    maxRequestsInFlightPerHost = 170;
+#else
     maxRequestsInFlightPerHost = initializeMaximumHTTPConnectionCountPerHost();
+#endif
 }
 
 WebResourceLoadScheduler::~WebResourceLoadScheduler() = default;
@@ -393,8 +403,17 @@ bool WebResourceLoadScheduler::HostInformation::hasRequests() const
 
 bool WebResourceLoadScheduler::HostInformation::limitRequests(ResourceLoadPriority priority) const 
 {
+#if defined(METROSURF)
+    if (!webResourceLoadScheduler().isSerialLoadingEnabled()) {
+        if (priority == ResourceLoadPriority::VeryLow && m_requestsLoading.size() >= 8)
+            return true;
+        if (priority == ResourceLoadPriority::Low && m_requestsLoading.size() >= g_imageRequestsPerHost.load())
+            return true;
+    }
+#else
     if (priority == ResourceLoadPriority::VeryLow && !m_requestsLoading.isEmpty())
         return true;
+#endif
     return m_requestsLoading.size() >= (webResourceLoadScheduler().isSerialLoadingEnabled() ? 1 : m_maxRequestsInFlight);
 }
 

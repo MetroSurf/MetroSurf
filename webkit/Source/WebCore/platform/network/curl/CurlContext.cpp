@@ -343,7 +343,7 @@ void CurlHandle::enableSSL()
 
     setSslCtxCallbackFunction(willSetupSslCtxCallback, this);
 
-#if OS(WINDOWS) && !defined(WP81)
+#if OS(WINDOWS) && !defined(METROSURF)
     curl_easy_setopt(m_handle, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
 #else
     if (auto* path = std::get_if<String>(&sslHandle.getCACertInfo()))
@@ -553,7 +553,7 @@ void CurlHandle::enableAcceptEncoding()
 
 void CurlHandle::enableAllowedProtocols()
 {
-    curl_easy_setopt(m_handle, CURLOPT_PROTOCOLS_STR, "file,http,https");
+    curl_easy_setopt(m_handle, CURLOPT_PROTOCOLS_STR, "http,https");
 }
 
 void CurlHandle::enableAltSvc()

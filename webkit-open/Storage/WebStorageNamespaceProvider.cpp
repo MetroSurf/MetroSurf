@@ -140,6 +140,15 @@ RefPtr<StorageNamespace> WebStorageNamespaceProvider::sessionStorageNamespace(co
     return sessionStorageNamespaceIt->value;
 }
 
+auto WebStorageNamespaceProvider::exchangeSessionStorage(Page& page, SessionStorage&& next) -> SessionStorage
+{
+    SessionStorage previous;
+    if (auto it = m_sessionStorageNamespaces.find(page); it != m_sessionStorageNamespaces.end())
+        previous = WTF::move(it->value);
+    m_sessionStorageNamespaces.set(page, WTF::move(next));
+    return previous;
+}
+
 void WebStorageNamespaceProvider::cloneSessionStorageNamespaceForPage(WebCore::Page& srcPage, WebCore::Page& dstPage)
 {
     ASSERT(sessionStorageQuota() != WebCore::StorageMap::noQuota);

@@ -942,8 +942,8 @@ public:
 using MediaEngineRegistrar = void(std::unique_ptr<MediaPlayerFactory>&&);
 using MediaEngineRegister = void(MediaEngineRegistrar);
 
-#if defined(WP81)
-WEBCORE_EXPORT extern MediaEngineRegister* g_wp81RegisterMediaEngines;
+#if defined(METROSURF)
+WEBCORE_EXPORT extern MediaEngineRegister* g_registerMediaEngines;
 #endif
 
 class MediaPlayerFactorySupport {

@@ -135,7 +135,12 @@ SkCanvas* CoordinatedUnacceleratedTileBuffer::canvas()
 {
     if (!m_surface) {
         auto alphaType = supportsAlpha() ? kPremul_SkAlphaType : kOpaque_SkAlphaType;
-        auto imageInfo = SkImageInfo::Make(m_size.width(), m_size.height(), kBGRA_8888_SkColorType, alphaType, SkColorSpace::MakeSRGB());
+#if defined(METROSURF)
+        static constexpr auto colorType = kRGBA_8888_SkColorType;
+#else
+        static constexpr auto colorType = kBGRA_8888_SkColorType;
+#endif
+        auto imageInfo = SkImageInfo::Make(m_size.width(), m_size.height(), colorType, alphaType, SkColorSpace::MakeSRGB());
         // FIXME: ref buffer and unref on release proc?
         auto properties = FontRenderOptions::singleton().createSurfaceProps();
         m_surface = SkSurfaces::WrapPixels(imageInfo, data(), imageInfo.minRowBytes64(), &properties);

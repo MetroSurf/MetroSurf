@@ -173,19 +173,24 @@ static size_t computeAvailableMemory()
 #endif
 }
 
-#if defined(WP81)
-static std::atomic<size_t> s_appMemoryLimitForWP81;
+#if defined(METROSURF)
+static std::atomic<size_t> s_appMemoryLimitFor;
 
-void setAppMemoryLimitForWP81(size_t bytes)
+extern "C" void mi_option_set(int option, long value);
+
+void setAppMemoryLimitFor(size_t bytes)
 {
-    s_appMemoryLimitForWP81 = bytes;
+    s_appMemoryLimitFor = bytes;
+    static constexpr int purgeDelayOption = 15;
+    if (bytes >= 600 * MB)
+        mi_option_set(purgeDelayOption, 2000);
 }
 #endif
 
 size_t availableMemory()
 {
-#if defined(WP81)
-    if (size_t limit = s_appMemoryLimitForWP81.load(std::memory_order_relaxed))
+#if defined(METROSURF)
+    if (size_t limit = s_appMemoryLimitFor.load(std::memory_order_relaxed))
         return limit;
 #endif
     static size_t availableMemory;
@@ -196,10 +201,10 @@ size_t availableMemory()
     return availableMemory;
 }
 
-#if PLATFORM(IOS_FAMILY) || OS(LINUX) || OS(FREEBSD) || defined(WP81)
+#if PLATFORM(IOS_FAMILY) || OS(LINUX) || OS(FREEBSD) || defined(METROSURF)
 MemoryStatus memoryStatus()
 {
-#if defined(WP81)
+#if defined(METROSURF)
     size_t memoryFootprint = WTF::memoryFootprint();
 #elif PLATFORM(IOS_FAMILY)
     task_vm_info_data_t vmInfo;

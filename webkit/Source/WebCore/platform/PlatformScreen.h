@@ -75,8 +75,8 @@ double screenDPI(PlatformDisplayID); // dpi of the display device, corrected for
 #endif
 
 WEBCORE_EXPORT FloatRect screenRect(Widget*);
-#if defined(WP81)
-WEBCORE_EXPORT void setScreenSizeForWP81(FloatSize);
+#if defined(METROSURF)
+WEBCORE_EXPORT void setScreenSizeFor(FloatSize);
 #endif
 FloatRect screenAvailableRect(Widget*);
 

@@ -27,6 +27,7 @@
 #include "config.h"
 #include <wtf/Threading.h>
 
+#include <wtf/PhoneRunLoop.h>
 #include <bmalloc/BPlatform.h>
 #include <bmalloc/pas_process.h>
 #include <cstring>
@@ -229,6 +230,11 @@ void Thread::initializeInThread()
 #endif
 }
 
+
+#if defined(METROSURF)
+void didInitializeThread(HANDLE, Thread::QOS);
+#endif
+
 void Thread::entryPoint(NewThreadContext* newThreadContext)
 {
     Function<void()> function;
@@ -259,6 +265,9 @@ void Thread::entryPoint(NewThreadContext* newThreadContext)
     }
 
     ASSERT(!Thread::currentSingleton().stack().isEmpty());
+#if defined(METROSURF)
+    didInitializeThread(GetCurrentThread(), Thread::currentSingleton().qos());
+#endif
     function();
 }
 

@@ -657,7 +657,7 @@ sk_sp<SkTypeface> SkFontMgr_DirectWrite::onMatch(const Request& request) const {
         return nullptr;
     }
 
-#if defined(WP81)
+#if defined(METROSURF)
     return this->SkFontMgr::onMatch(request);
 #else
     SkTScopedComPtr<IDWriteFontCollection1> fontCollection1;

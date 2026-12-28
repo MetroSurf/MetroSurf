@@ -194,7 +194,7 @@ static size_t proportionalHeapSize(size_t heapSize, GrowthMode growthMode, size_
         return ratio * heapSize;
     }
 
-#if USE(MEMORY_FOOTPRINT_API) || defined(WP81)
+#if USE(MEMORY_FOOTPRINT_API) || defined(METROSURF)
     size_t memoryFootprint = WTF::memoryFootprint();
     if (memoryFootprint < ramSize * Options::smallHeapRAMFraction())
         return Options::smallHeapGrowthFactor() * heapSize;
@@ -720,7 +720,7 @@ bool Heap::overCriticalMemoryThreshold(MemoryThresholdCallType memoryThresholdCa
     }
 
     return m_overCriticalMemoryThreshold;
-#elif defined(WP81)
+#elif defined(METROSURF)
     static std::atomic<unsigned> cachedCallCount;
     static std::atomic<bool> overThreshold;
     if (memoryThresholdCallType == MemoryThresholdCallType::Direct || ++cachedCallCount >= 100) {
@@ -2372,7 +2372,20 @@ void Heap::finalize()
     for (const HeapFinalizerCallback& callback : m_heapFinalizerCallbacks)
         callback.run(vm());
     
-    if (shouldSweepSynchronously())
+#if defined(METROSURF)
+    bool returnsEmptyBlocks = [&] {
+        static constexpr double shortOfMemory = 0.6;
+        static constexpr double worthSweeping = 0.04;
+        if (!m_lastCollectionScope || m_lastCollectionScope.value() != CollectionScope::Full)
+            return false;
+        size_t blocks = capacity();
+        size_t unused = blocks > m_totalBytesVisited ? blocks - m_totalBytesVisited : 0;
+        return unused > m_ramSize * worthSweeping && unused > blocks / 3 && WTF::memoryFootprint() > m_ramSize * shortOfMemory;
+    }();
+#else
+    constexpr bool returnsEmptyBlocks = false;
+#endif
+    if (returnsEmptyBlocks || shouldSweepSynchronously())
         sweepSynchronously();
 
     if (Options::logGC()) [[unlikely]] {

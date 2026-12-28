@@ -403,10 +403,30 @@ void SpeculativeJIT::nonSpeculativePeepholeStrictEq(Node* node, Node* branchNode
         // see if we get lucky: if the arguments are cells and they reference the same
         // cell, then they must be strictly equal.
         branchPtr(Equal, arg1PayloadGPR, arg2PayloadGPR, invert ? notTaken : taken);
+        addBranch(branchIfObject(arg1PayloadGPR), invert ? taken : notTaken);
         callOperationWithSilentSpill(operationCompareStrictEqCell, resultPayloadGPR, LinkableConstant::globalObject(*this, node), arg1PayloadGPR, arg2PayloadGPR);
         branchTest32(invert ? Zero : NonZero, resultPayloadGPR, taken);
     } else {
-        // FIXME: Add fast paths for twoCells, number etc.
+        BasicBlock* equal = invert ? notTaken : taken;
+        BasicBlock* notEqual = invert ? taken : notTaken;
+        GPRReg arg1TagGPR = arg1Regs.tagGPR();
+        GPRReg arg2TagGPR = arg2Regs.tagGPR();
+        JumpList slowCases;
+
+        Jump tagsDiffer = branch32(NotEqual, arg1TagGPR, arg2TagGPR);
+        slowCases.append(branch32(Below, arg1TagGPR, TrustedImm32(JSValue::LowestTag)));
+        branch32(Equal, arg1PayloadGPR, arg2PayloadGPR, equal);
+        branch32(NotEqual, arg1TagGPR, TrustedImm32(JSValue::CellTag), notEqual);
+        addBranch(branchIfObject(arg1PayloadGPR), notEqual);
+        addBranch(branchIfObject(arg2PayloadGPR), notEqual);
+        slowCases.append(jump());
+
+        tagsDiffer.link(this);
+        slowCases.append(branch32(Below, arg1TagGPR, TrustedImm32(JSValue::LowestTag)));
+        slowCases.append(branch32(Below, arg2TagGPR, TrustedImm32(JSValue::LowestTag)));
+        jump(notEqual, ForceJump);
+
+        slowCases.link(this);
         callOperationWithSilentSpill(operationCompareStrictEq, resultPayloadGPR, LinkableConstant::globalObject(*this, node), arg1Regs, arg2Regs);
         branchTest32(invert ? Zero : NonZero, resultPayloadGPR, taken);
     }
@@ -442,14 +462,52 @@ void SpeculativeJIT::genericJSValueNonPeepholeStrictEq(Node* node, bool invert)
 
         notEqualCase.link(this);
 
+        Jump isObject = branchIfObject(arg1PayloadGPR);
         callOperationWithSilentSpill(operationCompareStrictEqCell, resultPayloadGPR, LinkableConstant::globalObject(*this, node), arg1PayloadGPR, arg2PayloadGPR);
         andPtr(TrustedImm32(1), resultPayloadGPR);
+        if (invert)
+            xor32(TrustedImm32(1), resultPayloadGPR);
+        Jump called = jump();
 
+        isObject.link(this);
+        move(TrustedImm32(invert), resultPayloadGPR);
+
+        called.link(this);
         done.link(this);
     } else {
-        // FIXME: Add fast paths.
+        GPRReg arg1TagGPR = arg1Regs.tagGPR();
+        GPRReg arg2TagGPR = arg2Regs.tagGPR();
+        JumpList slowCases;
+        JumpList notEqualCases;
+        JumpList doneCases;
+
+        Jump tagsDiffer = branch32(NotEqual, arg1TagGPR, arg2TagGPR);
+        slowCases.append(branch32(Below, arg1TagGPR, TrustedImm32(JSValue::LowestTag)));
+        Jump equalCase = branch32(Equal, arg1PayloadGPR, arg2PayloadGPR);
+        notEqualCases.append(branch32(NotEqual, arg1TagGPR, TrustedImm32(JSValue::CellTag)));
+        notEqualCases.append(branchIfObject(arg1PayloadGPR));
+        notEqualCases.append(branchIfObject(arg2PayloadGPR));
+        slowCases.append(jump());
+
+        tagsDiffer.link(this);
+        slowCases.append(branch32(Below, arg1TagGPR, TrustedImm32(JSValue::LowestTag)));
+        slowCases.append(branch32(Below, arg2TagGPR, TrustedImm32(JSValue::LowestTag)));
+
+        notEqualCases.link(this);
+        move(TrustedImm32(invert), resultPayloadGPR);
+        doneCases.append(jump());
+
+        equalCase.link(this);
+        move(TrustedImm32(!invert), resultPayloadGPR);
+        doneCases.append(jump());
+
+        slowCases.link(this);
         callOperationWithSilentSpill(operationCompareStrictEq, resultPayloadGPR, LinkableConstant::globalObject(*this, node), arg1Regs, arg2Regs);
         andPtr(TrustedImm32(1), resultPayloadGPR);
+        if (invert)
+            xor32(TrustedImm32(1), resultPayloadGPR);
+
+        doneCases.link(this);
     }
 
     booleanResult(resultPayloadGPR, node, UseChildrenCalledExplicitly);
@@ -1955,11 +2013,19 @@ void SpeculativeJIT::compileGetByVal(Node* node, const ScopedLambda<std::tuple<J
 
         loadValue(BaseIndex(storageReg, propertyReg, TimesEight), resultRegs);
 
-        slowCases.append(branchIfEmpty(resultRegs.tagGPR()));
-        addSlowPathGenerator(
-            slowPathCall(
-                slowCases, this, operationGetByValObjectInt,
-                resultRegs, LinkableConstant::globalObject(*this, node), baseReg, propertyReg));
+        if (node->arrayMode().isOutOfBoundsSaneChain()) {
+            auto done = branchIfNotEmpty(resultRegs.tagGPR());
+            slowCases.link(this);
+            speculationCheck(NegativeIndex, JSValueRegs(), nullptr, branch32(LessThan, propertyReg, TrustedImm32(0)));
+            moveTrustedValue(jsUndefined(), resultRegs);
+            done.link(this);
+        } else {
+            slowCases.append(branchIfEmpty(resultRegs.tagGPR()));
+            addSlowPathGenerator(
+                slowPathCall(
+                    slowCases, this, operationGetByValObjectInt,
+                    resultRegs, LinkableConstant::globalObject(*this, node), baseReg, propertyReg));
+        }
 
         jsValueResult(resultRegs, node);
         break;

@@ -80,8 +80,8 @@ private:
     RefPtr<RequestQueue> m_requestQueue;
     DecodeQueue m_decodeQueue;
     RefPtr<WorkQueue> m_workQueue;
-#if defined(WP81)
-    std::atomic<unsigned> m_wp81Generation { 0 };
+#if defined(METROSURF)
+    std::atomic<unsigned> m_phoneGeneration { 0 };
 #endif
 
     Seconds m_minimumDecodingDurationForTesting;

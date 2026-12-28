@@ -67,6 +67,7 @@ public:
     String accessibilityDescription() const;
     std::optional<IntPoint> hotSpot() const;
     SubsamplingLevel maximumSubsamplingLevel() const;
+    SubsamplingLevel subsamplingLevelForScaleFactor(const FloatSize&) const;
     SubsamplingLevel subsamplingLevelForScaleFactor(GraphicsContext&, const FloatSize& scaleFactor, AllowImageSubsampling) const;
 
 #if ENABLE(QUICKLOOK_FULLSCREEN)

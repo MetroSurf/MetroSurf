@@ -27,6 +27,7 @@
 #include "config.h"
 #include "MessagePort.h"
 
+#include "PageHooks.h"
 #include "ContextDestructionObserverInlines.h"
 #include "Document.h"
 #include "EventNames.h"

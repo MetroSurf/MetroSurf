@@ -55,7 +55,7 @@ FontCache::CreateDWriteFactoryResult FontCache::createDWriteFactory()
     if (FAILED(hr))
         return result;
 
-#if defined(WP81)
+#if defined(METROSURF)
     return result;
 #else
     COMPtr<IDWriteFactory5> factory5(Query, result.factory);

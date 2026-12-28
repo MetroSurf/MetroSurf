@@ -4078,7 +4078,11 @@ void SpeculativeJIT::compileGetByValForObjectWithString(Node* node, const Scoped
     auto [resultRegs, dataFormat] = prefix(DataFormatJS, needsFlush);
     speculateObject(m_graph.varArgChild(node, 0), arg1GPR);
     speculateString(m_graph.varArgChild(node, 1), arg2GPR);
+#if USE(JSVALUE32_64)
+    callOperation(operationGetByValMegamorphicGeneric, resultRegs, LinkableConstant::globalObject(*this, node), CellValue(arg1GPR), CellValue(arg2GPR));
+#else
     callOperation(operationGetByValObjectString, resultRegs, LinkableConstant::globalObject(*this, node), arg1GPR, arg2GPR);
+#endif
     jsValueResult(resultRegs, node);
 }
 
@@ -4133,6 +4137,13 @@ void SpeculativeJIT::compilePutByValForCellWithString(Node* node)
     speculateString(m_graph.varArgChild(node, 1), arg2GPR);
 
     flushRegisters();
+#if USE(JSVALUE32_64)
+    if (node->op() != PutByValDirect) {
+        callOperation(node->ecmaMode().isStrict() ? operationPutByValStrictMegamorphicGeneric : operationPutByValSloppyMegamorphicGeneric, LinkableConstant::globalObject(*this, node), CellValue(arg1GPR), CellValue(arg2GPR), arg3Regs);
+        noResult(node);
+        return;
+    }
+#endif
     callOperation(
         node->ecmaMode().isStrict() ?
             (node->op() == PutByValDirect ? operationPutByValDirectCellStringStrict : operationPutByValCellStringStrict) :
@@ -9764,7 +9775,11 @@ void SpeculativeJIT::compileNewArray(Node* node)
             case ALL_CONTIGUOUS_INDEXING_TYPES: {
                 JSValueOperand operand(this, use, ManualOperandSpeculation);
                 JSValueRegs operandRegs = operand.jsValueRegs();
+#if USE(JSVALUE64)
                 storeValue(operandRegs, Address(storageGPR, sizeof(JSValue) * operandIndex));
+#else
+                storeValueToUnpublishedCell(operandRegs, Address(storageGPR, sizeof(JSValue) * operandIndex));
+#endif
                 break;
             }
             default:
@@ -9772,6 +9787,10 @@ void SpeculativeJIT::compileNewArray(Node* node)
                 break;
             }
         }
+#if USE(JSVALUE32_64)
+        if (node->numChildren())
+            storeFence();
+#endif
 
         // Yuck, we should *really* have a way of also returning the storageGPR. But
         // that's the least of what's wrong with this code. We really shouldn't be
@@ -15413,6 +15432,59 @@ void SpeculativeJIT::compileGetByOffset(Node* node)
     jsValueResult(resultRegs, node);
 }
 
+#if USE(JSVALUE32_64)
+bool SpeculativeJIT::isUnpublishedNewObject(Node* object)
+{
+    if (object->op() != NewObject && object->op() != CreateThis)
+        return false;
+    constexpr unsigned maxDistance = 256;
+    for (unsigned distance = 1; distance <= std::min(maxDistance, m_indexInBlock); ++distance) {
+        Node* node = m_block->at(m_indexInBlock - distance);
+        if (node == object)
+            return true;
+        switch (node->op()) {
+        case GetLocal:
+        case GetStack:
+            continue;
+        case PutByOffset:
+            if (node->child3().node() == object)
+                return false;
+            continue;
+        case PutStructure:
+        case CheckStructure:
+        case GetButterfly:
+        case GetByOffset:
+        case AllocatePropertyStorage:
+        case ReallocatePropertyStorage:
+        case NukeStructureAndSetButterfly:
+        case FilterPutByStatus:
+        case FilterGetByStatus:
+        case MovHint:
+        case ZombieHint:
+        case SetLocal:
+        case PutStack:
+        case KillStack:
+        case Check:
+        case Phantom:
+        case StoreBarrier:
+        case FencedStoreBarrier:
+            continue;
+        default:
+            break;
+        }
+        if (accessesOverlap(m_graph, node, Stack))
+            return false;
+        bool usesObject = false;
+        m_graph.doToChildren(node, [&](Edge edge) {
+            usesObject |= edge.node() == object;
+        });
+        if (usesObject)
+            return false;
+    }
+    return false;
+}
+#endif
+
 void SpeculativeJIT::compilePutByOffset(Node* node)
 {
     StorageAccessData& storageAccessData = node->storageAccessData();
@@ -15450,6 +15522,13 @@ void SpeculativeJIT::compilePutByOffset(Node* node)
     JSValueRegs valueRegs = value.jsValueRegs();
 
     speculate(node, node->child2());
+#if USE(JSVALUE32_64)
+    if (isUnpublishedNewObject(node->child2().node())) {
+        storeValueToUnpublishedCell(valueRegs, Address(storageGPR, offsetRelativeToBase(storageAccessData.offset)));
+        noResult(node);
+        return;
+    }
+#endif
     storeValue(valueRegs, Address(storageGPR, offsetRelativeToBase(storageAccessData.offset)));
     noResult(node);
 }
@@ -17715,7 +17794,7 @@ void SpeculativeJIT::compileMakeRope(Node* node)
         numOpGPRs = 2;
     }
 
-#if CPU(ADDRESS64)
+#if CPU(ADDRESS64) || CPU(ARM_THUMB2)
     Edge edges[3] = {
         node->child1(),
         node->child2(),
@@ -17817,6 +17896,14 @@ void SpeculativeJIT::compileMakeRope(Node* node)
     orPtr(TrustedImmPtr(JSString::isRopeInPointer), scratchGPR);
     storePtr(scratchGPR, Address(resultGPR, JSRopeString::offsetOfFiber0()));
 
+#if !CPU(ADDRESS64)
+    store32(allocatorGPR, Address(resultGPR, JSRopeString::offsetOfLength()));
+    storePtr(opGPRs[1], Address(resultGPR, JSRopeString::offsetOfFiber1()));
+    if (numOpGPRs == 2)
+        storePtr(TrustedImmPtr(nullptr), Address(resultGPR, JSRopeString::offsetOfFiber2()));
+    else
+        storePtr(opGPRs[2], Address(resultGPR, JSRopeString::offsetOfFiber2()));
+#else
 #if CPU(ARM64)
     orLeftShift64(allocatorGPR, opGPRs[1], TrustedImm32(32), scratchGPR);
 #else
@@ -17840,6 +17927,7 @@ void SpeculativeJIT::compileMakeRope(Node* node)
         storePtr(scratchGPR, Address(resultGPR, JSRopeString::offsetOfFiber2()));
 #endif
     }
+#endif
 
     auto isNonEmptyString = branchTest32(NonZero, allocatorGPR);
 

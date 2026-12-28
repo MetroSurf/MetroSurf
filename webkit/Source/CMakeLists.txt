@@ -20,7 +20,7 @@ endif ()
 
 add_subdirectory(JavaScriptCore)
 
-if (ENABLE_WEBGL OR USE_ANGLE_EGL)
+if (NOT METROSURF AND (ENABLE_WEBGL OR USE_ANGLE_EGL))
     add_subdirectory(ThirdParty/ANGLE)
 endif ()
 
@@ -37,7 +37,7 @@ if (ENABLE_AV1)
     add_subdirectory(ThirdParty/dav1d)
 endif ()
 
-if (USE_LIBWEBRTC)
+if (USE_LIBWEBRTC AND NOT METROSURF)
     add_subdirectory(ThirdParty/libwebrtc)
     include_directories(${CMAKE_CURRENT_BINARY_DIR}/ThirdParty/libwebrtc)
 endif ()
@@ -64,10 +64,10 @@ if (ENABLE_WEBCORE)
     add_subdirectory(WebCore)
 endif ()
 
-if (WP81 AND ENABLE_WEBCORE)
-    add_subdirectory(${WP81_ROOT}/src/webkit-open ${CMAKE_BINARY_DIR}/Source/webkit-open)
-    if (EXISTS ${WP81_ROOT}/src/wkwp)
-        add_subdirectory(${WP81_ROOT}/src/wkwp ${CMAKE_BINARY_DIR}/Source/wkwp)
+if (METROSURF AND ENABLE_WEBCORE)
+    add_subdirectory(${METROSURF_ROOT}/src/webkit-open ${CMAKE_BINARY_DIR}/Source/webkit-open)
+    if (EXISTS ${METROSURF_ROOT}/src/wkwp)
+        add_subdirectory(${METROSURF_ROOT}/src/wkwp ${CMAKE_BINARY_DIR}/Source/wkwp)
     endif ()
 endif ()
 

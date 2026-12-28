@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "EngineHooks.h"
 #include <JavaScriptCore/Debugger.h>
 #include <JavaScriptCore/JSCellInlines.h>
 #include <JavaScriptCore/JSGlobalObject.h>
@@ -35,10 +36,6 @@
 #include <wtf/SetForScope.h>
 
 namespace JSC {
-
-#if defined(WP81)
-extern std::atomic<bool> g_wp81ScriptsBlocked;
-#endif
 
 inline JSCell* QueuedTask::dispatcher() const
 {
@@ -102,8 +99,8 @@ inline void MicrotaskQueue::performMicrotaskCheckpoint(VM& vm, NOESCAPE const In
 {
     SetForScope inCheckpoint(m_isPerformingMicrotaskCheckpoint, true);
     auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-#if defined(WP81)
-    if (vm.executionForbidden() || g_wp81ScriptsBlocked.load(std::memory_order_relaxed)) [[unlikely]]
+#if defined(METROSURF)
+    if (vm.executionForbidden() || g_scriptsBlocked.load(std::memory_order_relaxed)) [[unlikely]]
 #else
     if (vm.executionForbidden()) [[unlikely]]
 #endif

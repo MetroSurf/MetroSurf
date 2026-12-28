@@ -22,6 +22,7 @@
 #include "config.h"
 #include "TextureMapper.h"
 
+#include "PhoneGraphics.h"
 #if USE(TEXTURE_MAPPER)
 
 #include "BitmapTexturePool.h"
@@ -36,6 +37,7 @@
 #include "Image.h"
 #include "TextureMapperFlags.h"
 #include "TextureMapperShaderProgram.h"
+#include <ranges>
 #include <wtf/HashMap.h>
 #include <wtf/MathExtras.h>
 #include <wtf/NeverDestroyed.h>
@@ -50,6 +52,7 @@
 #include <cairo.h>
 #include <wtf/text/CString.h>
 #endif
+#include <wtf/text/StringBuilder.h>
 
 namespace WebCore {
 
@@ -180,6 +183,31 @@ Ref<TextureMapperShaderProgram> TextureMapperGLData::getShaderProgram(TextureMap
     return *addResult.iterator->value;
 }
 
+#if defined(METROSURF)
+WEBCORE_EXPORT bool warmUpCompositorProgram(unsigned step)
+{
+    using Program = TextureMapperShaderProgram;
+    static constexpr std::array<Program::Options, 10> programs {
+        Program::Options { Program::TextureRGB },
+        Program::Options { Program::SolidColor },
+        Program::Options { Program::TextureRGB, Program::RoundedRectClip },
+        Program::Options { Program::SolidColor, Program::RoundedRectClip },
+        Program::Options { Program::TextureCopy },
+        Program::Options { Program::AlphaBlur },
+        Program::Options { Program::AlphaToShadow, Program::ContentTexture },
+        Program::Options { Program::TextureRGB, Program::Opacity },
+        Program::Options { Program::TextureRGB, Program::Opacity, Program::RoundedRectClip },
+        Program::Options { Program::TextureRGB, Program::SolidColor },
+    };
+    auto* context = GLContext::current();
+    if (!context || step >= programs.size())
+        return false;
+    TextureMapperGLData data(context->platformContext());
+    data.getShaderProgram(programs[step]);
+    return true;
+}
+#endif
+
 Ref<TextureMapperGPUBuffer> TextureMapperGLData::getBufferFromPool(size_t size, TextureMapperGPUBuffer::Type type)
 {
     if (!size) {
@@ -251,6 +279,9 @@ void TextureMapper::beginPainting(FlipY flipY, BitmapTexture* surface)
 
 void TextureMapper::endPainting()
 {
+#if defined(METROSURF)
+    drawAllPlainAreas();
+#endif
     glBindFramebuffer(GL_FRAMEBUFFER, data().targetFrameBuffer);
     if (data().didModifyStencil) {
         glClearStencil(1);
@@ -526,6 +557,9 @@ void TextureMapper::drawTextureWithPhysicalSize(const BitmapTexture& texture, co
 #if ENABLE(DAMAGE_TRACKING)
 void TextureMapper::drawTextureFragment(const BitmapTexture& sourceTexture, const FloatRect& sourceRect, const FloatRect& targetRect)
 {
+#if defined(METROSURF)
+    drawAllPlainAreas();
+#endif
     const auto& textureSize = sourceTexture.size();
     const auto& allocatedSize = sourceTexture.allocatedSize();
     bool needsUVClamping = textureSize != allocatedSize;
@@ -575,6 +609,25 @@ void TextureMapper::drawTextureFragment(const BitmapTexture& sourceTexture, cons
 
 void TextureMapper::drawTexture(GLuint texture, OptionSet<TextureMapperFlags> flags, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity, AllEdgesExposed allEdgesExposed)
 {
+#if defined(METROSURF)
+    if (isOutside(FloatRect(clipBounds()), modelViewMatrix, targetRect))
+        return;
+    if (clipStack().isRoundedRectClipEnabled() && drawInPieces(targetRect, modelViewMatrix, [&] { drawTexture(texture, flags, targetRect, modelViewMatrix, opacity, allEdgesExposed); }))
+        return;
+    std::optional<Color> colorBelow;
+    if (!m_plainAreas.isEmpty()) {
+        auto kind = PhoneQuad::Other;
+        if (opacity == 1 && !data().filterOperation && !isInMaskMode() && m_wrapMode == WrapMode::Stretch && !m_uvClampMax) {
+            if (flags.isEmpty())
+                kind = PhoneQuad::Covers;
+            else if (flags == OptionSet<TextureMapperFlags> { TextureMapperFlags::ShouldBlend })
+                kind = PhoneQuad::Blends;
+        }
+        colorBelow = preparePlainAreas(kind, targetRect, modelViewMatrix);
+        if (colorBelow)
+            flags.remove(TextureMapperFlags::ShouldBlend);
+    }
+#endif
     bool useAntialiasing = allEdgesExposed == AllEdgesExposed::Yes && !modelViewMatrix.mapQuad(targetRect).isRectilinear();
 
     TextureMapperShaderProgram::Options options;
@@ -601,7 +654,12 @@ void TextureMapper::drawTexture(GLuint texture, OptionSet<TextureMapperFlags> fl
     if (useAntialiasing || opacity < 1)
         flags.add(TextureMapperFlags::ShouldBlend);
 
-    if (clipStack().isRoundedRectClipEnabled()) {
+#if defined(METROSURF)
+    bool clipsToRoundedRect = clipStack().isRoundedRectClipEnabled() && touchesRoundedCorners(targetRect, modelViewMatrix);
+#else
+    bool clipsToRoundedRect = clipStack().isRoundedRectClipEnabled();
+#endif
+    if (clipsToRoundedRect) {
         options.add(TextureMapperShaderProgram::RoundedRectClip);
         flags.add(TextureMapperFlags::ShouldBlend);
     }
@@ -609,12 +667,24 @@ void TextureMapper::drawTexture(GLuint texture, OptionSet<TextureMapperFlags> fl
     if (flags.contains(TextureMapperFlags::ShouldPremultiply))
         options.add(TextureMapperShaderProgram::Premultiply);
 
+#if defined(METROSURF)
+    if (colorBelow)
+        options.add(TextureMapperShaderProgram::SolidColor);
+#endif
+
     Ref<TextureMapperShaderProgram> program = data().getShaderProgram(options);
+#if defined(METROSURF)
+    if (colorBelow) {
+        glUseProgram(program->programID());
+        auto [r, g, b, a] = premultiplied(colorBelow->toColorTypeLossy<SRGBA<float>>()).resolved();
+        glUniform4f(program->colorLocation(), r, g, b, a);
+    }
+#endif
 
     if (filter)
         prepareFilterProgram(program.get(), *filter.get());
 
-    if (clipStack().isRoundedRectClipEnabled())
+    if (clipsToRoundedRect)
         prepareRoundedRectClip(program.get(), clipStack().roundedRectComponents(), clipStack().roundedRectInverseTransformComponents(), clipStack().roundedRectCount());
 
     if (m_uvClampMax && m_uvClampTexelSize) {
@@ -648,6 +718,9 @@ static void prepareTransformationMatrixWithFlags(TransformationMatrix& patternTr
 
 void TextureMapper::drawTexturePlanarYUV(const std::array<GLuint, 3>& textures, const std::array<GLfloat, 16>& yuvToRgbMatrix, OptionSet<TextureMapperFlags> flags, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity, std::optional<GLuint> alphaPlane, TextureMapper::TransferFunction transferFunction, AllEdgesExposed allEdgesExposed)
 {
+#if defined(METROSURF)
+    preparePlainAreas(PhoneQuad::Other, targetRect, modelViewMatrix);
+#endif
     bool useAntialiasing = allEdgesExposed == AllEdgesExposed::Yes && !modelViewMatrix.mapQuad(targetRect).isRectilinear();
 
     TextureMapperShaderProgram::Options options = alphaPlane ? TextureMapperShaderProgram::TextureYUVA : TextureMapperShaderProgram::TextureYUV;
@@ -704,6 +777,9 @@ void TextureMapper::drawTexturePlanarYUV(const std::array<GLuint, 3>& textures, 
 
 void TextureMapper::drawTextureSemiPlanarYUV(const std::array<GLuint, 2>& textures, bool uvReversed, const std::array<GLfloat, 16>& yuvToRgbMatrix, OptionSet<TextureMapperFlags> flags, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity, TextureMapper::TransferFunction transferFunction, AllEdgesExposed allEdgesExposed)
 {
+#if defined(METROSURF)
+    preparePlainAreas(PhoneQuad::Other, targetRect, modelViewMatrix);
+#endif
     bool useAntialiasing = allEdgesExposed == AllEdgesExposed::Yes && !modelViewMatrix.mapQuad(targetRect).isRectilinear();
 
     TextureMapperShaderProgram::Options options = uvReversed ?
@@ -754,6 +830,9 @@ void TextureMapper::drawTextureSemiPlanarYUV(const std::array<GLuint, 2>& textur
 
 void TextureMapper::drawTexturePackedYUV(GLuint texture, const std::array<GLfloat, 16>& yuvToRgbMatrix, OptionSet<TextureMapperFlags> flags, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity, TextureMapper::TransferFunction transferFunction, AllEdgesExposed allEdgesExposed)
 {
+#if defined(METROSURF)
+    preparePlainAreas(PhoneQuad::Other, targetRect, modelViewMatrix);
+#endif
     bool useAntialiasing = allEdgesExposed == AllEdgesExposed::Yes && !modelViewMatrix.mapQuad(targetRect).isRectilinear();
 
     TextureMapperShaderProgram::Options options = TextureMapperShaderProgram::TexturePackedYUV;
@@ -800,18 +879,30 @@ void TextureMapper::drawTexturePackedYUV(GLuint texture, const std::array<GLfloa
     drawTexturedQuadWithProgram(program.get(), texturesAndSamplers, flags, targetRect, modelViewMatrix, opacity);
 }
 
-void TextureMapper::drawSolidColor(const FloatRect& rect, const TransformationMatrix& matrix, const Color& color, bool isBlendingAllowed)
+void TextureMapper::drawSolidColor(const FloatRect& rect, const TransformationMatrix& matrix, const Color& color, bool isBlendingAllowed, AllEdgesExposed allEdgesExposed)
 {
+#if defined(METROSURF)
+    if (isOutside(FloatRect(clipBounds()), matrix, rect))
+        return;
+    if (clipStack().isRoundedRectClipEnabled() && drawInPieces(rect, matrix, [&] { drawSolidColor(rect, matrix, color, isBlendingAllowed, allEdgesExposed); }))
+        return;
+    preparePlainAreas(color.isOpaque() && !isInMaskMode() ? PhoneQuad::Covers : PhoneQuad::Other, rect, matrix);
+#endif
     OptionSet<TextureMapperFlags> flags;
     TextureMapperShaderProgram::Options options = TextureMapperShaderProgram::SolidColor;
-    if (!matrix.mapQuad(rect).isRectilinear()) {
+    if (allEdgesExposed == AllEdgesExposed::Yes && !matrix.mapQuad(rect).isRectilinear()) {
         options.add(TextureMapperShaderProgram::Antialiasing);
         flags.add(TextureMapperFlags::ShouldAntialias);
         if (isBlendingAllowed)
             flags.add(TextureMapperFlags::ShouldBlend);
     }
 
-    if (clipStack().isRoundedRectClipEnabled()) {
+#if defined(METROSURF)
+    bool clipsToRoundedRect = clipStack().isRoundedRectClipEnabled() && touchesRoundedCorners(rect, matrix);
+#else
+    bool clipsToRoundedRect = clipStack().isRoundedRectClipEnabled();
+#endif
+    if (clipsToRoundedRect) {
         options.add(TextureMapperShaderProgram::RoundedRectClip);
         if (isBlendingAllowed)
             flags.add(TextureMapperFlags::ShouldBlend);
@@ -820,7 +911,7 @@ void TextureMapper::drawSolidColor(const FloatRect& rect, const TransformationMa
     Ref<TextureMapperShaderProgram> program = data().getShaderProgram(options);
     glUseProgram(program->programID());
 
-    if (clipStack().isRoundedRectClipEnabled())
+    if (clipsToRoundedRect)
         prepareRoundedRectClip(program.get(), clipStack().roundedRectComponents(), clipStack().roundedRectInverseTransformComponents(), clipStack().roundedRectCount());
 
     auto [r, g, b, a] = premultiplied(color.toColorTypeLossy<SRGBA<float>>()).resolved();
@@ -833,6 +924,9 @@ void TextureMapper::drawSolidColor(const FloatRect& rect, const TransformationMa
 
 void TextureMapper::clearColor(const Color& color)
 {
+#if defined(METROSURF)
+    drawAllPlainAreas();
+#endif
     auto [r, g, b, a] = color.toColorTypeLossy<SRGBA<float>>().resolved();
     glClearColor(r, g, b, a);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -878,6 +972,236 @@ void TextureMapper::drawUnitRect(TextureMapperShaderProgram& program, GLenum dra
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
+#if defined(METROSURF)
+bool TextureMapper::touchesRoundedCorners(const FloatRect& rect, const TransformationMatrix& matrix)
+{
+    if (!matrix.isAffine() || matrix.m12() || matrix.m21() || matrix.m11() <= 0 || matrix.m22() <= 0)
+        return true;
+    FloatRect shown = intersection(matrix.mapRect(rect), FloatRect(clipBounds()));
+    if (shown.isEmpty())
+        return false;
+    for (unsigned i = 0; i < clipStack().roundedRectCount(); ++i) {
+        auto inverse = std::span { clipStack().roundedRectInverseTransformComponents(), s_roundedRectInverseTransformComponentsArraySize }.subspan(i * s_roundedRectInverseTransformComponentsPerRect);
+        auto c = std::span { clipStack().roundedRectComponents(), s_roundedRectComponentsArraySize }.subspan(i * s_roundedRectComponentsPerRect);
+        if (inverse[1] || inverse[4] || inverse[3] || inverse[7] || inverse[15] != 1 || inverse[0] <= 0 || inverse[5] <= 0)
+            return true;
+        FloatRect local(shown.x() * inverse[0] + inverse[12], shown.y() * inverse[5] + inverse[13], shown.width() * inverse[0], shown.height() * inverse[5]);
+        FloatRect clip(c[0], c[1], c[2], c[3]);
+        clip.inflate(0.01f);
+        float top = std::max(c[5], c[7]), bottom = std::max(c[9], c[11]);
+        float left = std::max(c[4], c[8]), right = std::max(c[6], c[10]);
+        bool isBetweenSides = clip.contains(local) && local.x() >= c[0] + left - 0.01f && local.maxX() <= c[0] + c[2] - right + 0.01f;
+        bool isBetweenTopAndBottom = clip.contains(local) && local.y() >= c[1] + top - 0.01f && local.maxY() <= c[1] + c[3] - bottom + 0.01f;
+        if (!isBetweenSides && !isBetweenTopAndBottom)
+            return true;
+    }
+    return false;
+}
+
+IntRect TextureMapper::areaBetweenRoundedCorners(const FloatRect& rect, const TransformationMatrix& matrix)
+{
+    if (!matrix.isAffine() || matrix.m12() || matrix.m21() || matrix.m11() <= 0 || matrix.m22() <= 0)
+        return { };
+    FloatRect area = intersection(matrix.mapRect(rect), FloatRect(clipBounds()));
+    for (unsigned i = 0; i < clipStack().roundedRectCount(); ++i) {
+        auto inverse = std::span { clipStack().roundedRectInverseTransformComponents(), s_roundedRectInverseTransformComponentsArraySize }.subspan(i * s_roundedRectInverseTransformComponentsPerRect);
+        auto c = std::span { clipStack().roundedRectComponents(), s_roundedRectComponentsArraySize }.subspan(i * s_roundedRectComponentsPerRect);
+        if (inverse[1] || inverse[4] || inverse[3] || inverse[7] || inverse[15] != 1 || inverse[0] <= 0 || inverse[5] <= 0)
+            return { };
+        float top = c[1] + std::max(c[5], c[7]);
+        float bottom = c[1] + c[3] - std::max(c[9], c[11]);
+        if (bottom <= top)
+            return { };
+        area.intersect(FloatRect((c[0] - inverse[12]) / inverse[0], (top - inverse[13]) / inverse[5], c[2] / inverse[0], (bottom - top) / inverse[5]));
+    }
+    if (area.isEmpty())
+        return { };
+    int x = std::ceil(area.x() - 0.01f), y = std::ceil(area.y() - 0.01f);
+    IntRect pixels(x, y, static_cast<int>(std::floor(area.maxX() + 0.01f)) - x, static_cast<int>(std::floor(area.maxY() + 0.01f)) - y);
+    static constexpr float worthwhilePixels = 10000;
+    if (pixels.width() <= 0 || pixels.height() <= 0 || static_cast<float>(pixels.width()) * pixels.height() < worthwhilePixels)
+        return { };
+    return pixels;
+}
+
+bool TextureMapper::drawInPieces(const FloatRect& rect, const TransformationMatrix& matrix, NOESCAPE const Function<void()>& draw)
+{
+    if (m_drawsPiece || !touchesRoundedCorners(rect, matrix))
+        return false;
+    auto middle = areaBetweenRoundedCorners(rect, matrix);
+    if (middle.isEmpty())
+        return false;
+    SetForScope drawsPiece(m_drawsPiece, true);
+    auto all = intersection(clipBounds(), enclosingIntRect(matrix.mapRect(rect)));
+    const std::array<IntRect, 5> pieces {
+        middle,
+        IntRect(all.x(), all.y(), all.width(), middle.y() - all.y()),
+        IntRect(all.x(), middle.maxY(), all.width(), all.maxY() - middle.maxY()),
+        IntRect(all.x(), middle.y(), middle.x() - all.x(), middle.height()),
+        IntRect(middle.maxX(), middle.y(), all.maxX() - middle.maxX(), middle.height())
+    };
+    for (auto& piece : pieces) {
+        if (piece.isEmpty())
+            continue;
+        clipStack().push();
+        clipStack().intersect(piece);
+        clipStack().applyIfNeeded();
+        draw();
+        clipStack().pop();
+    }
+    clipStack().applyIfNeeded();
+    return true;
+}
+
+bool TextureMapper::hasExactPixels(const FloatRect& rect, const TransformationMatrix& matrix)
+{
+    return !data().currentSurface && matrix.isAffine() && !matrix.m12() && !matrix.m21() && matrix.m11() > 0 && matrix.m22() > 0
+        && clipStack().getStencilIndex() == 1 && !(clipStack().isRoundedRectClipEnabled() && touchesRoundedCorners(rect, matrix));
+}
+
+static IntRect pixelsWithin(const FloatRect& rect, float slack)
+{
+    int left = static_cast<int>(std::ceil(rect.x() - 0.5f - slack));
+    int top = static_cast<int>(std::ceil(rect.y() - 0.5f - slack));
+    int right = static_cast<int>(std::ceil(rect.maxX() - 0.5f + slack));
+    int bottom = static_cast<int>(std::ceil(rect.maxY() - 0.5f + slack));
+    return { left, top, std::max(0, right - left), std::max(0, bottom - top) };
+}
+
+void TextureMapper::drawPlainTile(const FloatRect& rect, const TransformationMatrix& matrix, const Color& color, AllEdgesExposed allEdgesExposed)
+{
+    if (isOutside(FloatRect(clipBounds()), matrix, rect))
+        return;
+    if (isInMaskMode() || !color.isOpaque() || !hasExactPixels(rect, matrix)) {
+        drawSolidColor(rect, matrix, color, true, allEdgesExposed);
+        return;
+    }
+    auto pixels = intersection(pixelsWithin(matrix.mapRect(rect), 0.01f), clipBounds());
+    if (pixels.isEmpty())
+        return;
+    PlainArea* sameColor = nullptr;
+    for (auto& area : m_plainAreas) {
+        if (area.color == color)
+            sameColor = &area;
+        else
+            area.pixels.subtract(pixels);
+    }
+    if (sameColor)
+        sameColor->pixels.unite(pixels);
+    else
+        m_plainAreas.append({ Region(pixels), color });
+}
+
+std::optional<Color> TextureMapper::preparePlainAreas(PhoneQuad kind, const FloatRect& rect, const TransformationMatrix& matrix)
+{
+    if (m_plainAreas.isEmpty())
+        return std::nullopt;
+    if (!matrix.isAffine()) {
+        drawAllPlainAreas();
+        return std::nullopt;
+    }
+    auto drawn = matrix.mapRect(rect);
+    if (kind != PhoneQuad::Other && !hasExactPixels(rect, matrix))
+        kind = PhoneQuad::Other;
+    auto outer = intersection(pixelsWithin(drawn, kind == PhoneQuad::Other ? 1 : 0.01f), clipBounds());
+    auto inner = intersection(pixelsWithin(drawn, -0.01f), clipBounds());
+    if (outer.isEmpty())
+        return std::nullopt;
+
+    if (kind == PhoneQuad::Covers) {
+        Region edges(outer);
+        edges.subtract(inner);
+        if (!edges.isEmpty())
+            drawPlainPixels(edges);
+        for (auto& area : m_plainAreas)
+            area.pixels.subtract(inner);
+        return std::nullopt;
+    }
+    if (kind == PhoneQuad::Blends && inner == outer) {
+        for (auto& area : m_plainAreas) {
+            if (!area.pixels.contains(Region(outer)))
+                continue;
+            area.pixels.subtract(outer);
+            return area.color;
+        }
+    }
+    drawPlainPixels(outer);
+    return std::nullopt;
+}
+
+void TextureMapper::drawPlainPixels(const Region& region)
+{
+    ASSERT(!data().currentSurface);
+    Vector<std::pair<Region, Color>, 2> plain;
+    for (auto& area : m_plainAreas) {
+        Region pixels = area.pixels;
+        pixels.intersect(region);
+        if (pixels.isEmpty())
+            continue;
+        area.pixels.subtract(pixels);
+        plain.append({ WTF::move(pixels), area.color });
+    }
+    if (plain.isEmpty())
+        return;
+    auto others = std::exchange(m_plainAreas, { });
+    SetForScope isMaskMode(m_isMaskMode, false);
+    clipStack().push();
+    for (auto& [pixels, color] : plain) {
+        clipStack().current() = ClipStack::State(pixels.bounds());
+        clipStack().apply();
+        for (auto& rect : pixels.rects())
+            drawSolidColor(rect, { }, color, false);
+    }
+    clipStack().pop();
+    clipStack().applyIfNeeded();
+    m_plainAreas = WTF::move(others);
+}
+
+void TextureMapper::drawAllPlainAreas()
+{
+    if (m_plainAreas.isEmpty())
+        return;
+    Region all;
+    for (auto& area : m_plainAreas)
+        all.unite(area.pixels);
+    drawPlainPixels(all);
+    m_plainAreas.clear();
+}
+
+void TextureMapper::drawOpaqueTexture(const BitmapTexture& texture, const FloatRect& targetRect, const TransformationMatrix& matrix, float opacity, AllEdgesExposed allEdgesExposed)
+{
+    drawTexture(texture.id(), texture.colorConvertFlags(), targetRect, matrix, opacity, allEdgesExposed);
+}
+#endif
+
+#if defined(METROSURF)
+bool TextureMapper::phoneCanBlend(BlendMode mode)
+{
+    return mode == BlendMode::Multiply || mode == BlendMode::Screen || mode == BlendMode::Exclusion || mode == BlendMode::PlusLighter;
+}
+
+static void setBlendFunction(BlendMode mode)
+{
+    switch (mode) {
+    case BlendMode::Multiply:
+        glBlendFuncSeparate(GL_DST_COLOR, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        break;
+    case BlendMode::Screen:
+        glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        break;
+    case BlendMode::Exclusion:
+        glBlendFuncSeparate(GL_ONE_MINUS_DST_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        break;
+    case BlendMode::PlusLighter:
+        glBlendFunc(GL_ONE, GL_ONE);
+        break;
+    default:
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        break;
+    }
+}
+#endif
+
 void TextureMapper::draw(const FloatRect& rect, const TransformationMatrix& modelViewMatrix, TextureMapperShaderProgram& program, GLenum drawingMode, OptionSet<TextureMapperFlags> flags)
 {
     TransformationMatrix matrix(modelViewMatrix);
@@ -891,6 +1215,12 @@ void TextureMapper::draw(const FloatRect& rect, const TransformationMatrix& mode
         glBlendFunc(GL_ZERO, GL_SRC_ALPHA);
         glEnable(GL_BLEND);
     } else {
+#if defined(METROSURF)
+        if (m_phoneBlendMode != BlendMode::Normal) {
+            setBlendFunction(m_phoneBlendMode);
+            glEnable(GL_BLEND);
+        } else
+#endif
         if (flags.contains(TextureMapperFlags::ShouldBlend)) {
             glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             glEnable(GL_BLEND);
@@ -902,6 +1232,16 @@ void TextureMapper::draw(const FloatRect& rect, const TransformationMatrix& mode
         drawEdgeTriangles(program);
     else
         drawUnitRect(program, drawingMode);
+
+#if defined(METROSURF)
+    if (m_phoneBlendMode == BlendMode::Multiply && !isInMaskMode()) {
+        glBlendFuncSeparate(GL_ONE_MINUS_DST_ALPHA, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        if (flags.contains(TextureMapperFlags::ShouldAntialias))
+            drawEdgeTriangles(program);
+        else
+            drawUnitRect(program, drawingMode);
+    }
+#endif
 
     glDisableVertexAttribArray(program.vertexLocation());
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -1030,11 +1370,11 @@ void TextureMapper::drawBlurred(const BitmapTexture& sourceTexture, const FloatR
     draw(rect, TransformationMatrix(), program.get(), GL_TRIANGLE_FAN, { });
 }
 
-RefPtr<BitmapTexture> TextureMapper::applyBlurFilter(RefPtr<BitmapTexture>& sourceTexture, const BlurFilterOperation& blurFilter)
+RefPtr<BitmapTexture> TextureMapper::applyBlurFilter(RefPtr<BitmapTexture>& sourceTexture, const BlurFilterOperation& blurFilter, float scale)
 {
     const auto& textureSize = sourceTexture->size();
-    float radiusX = blurFilter.stdDeviation();
-    float radiusY = blurFilter.stdDeviation();
+    float radiusX = blurFilter.stdDeviation() * scale;
+    float radiusY = blurFilter.stdDeviation() * scale;
 
     if (radiusX < MinBlurRadius && radiusY < MinBlurRadius)
         return sourceTexture;
@@ -1112,7 +1452,7 @@ RefPtr<BitmapTexture> TextureMapper::applyBlurFilter(RefPtr<BitmapTexture>& sour
     return resultTexture;
 }
 
-RefPtr<BitmapTexture> TextureMapper::applyDropShadowFilter(RefPtr<BitmapTexture>& sourceTexture, const DropShadowFilterOperation& dropShadowFilter)
+RefPtr<BitmapTexture> TextureMapper::applyDropShadowFilter(RefPtr<BitmapTexture>& sourceTexture, const DropShadowFilterOperation& dropShadowFilter, float filterScale)
 {
     const auto& textureSize = sourceTexture->size();
     auto& texturePool = BitmapTexturePool::singleton();
@@ -1120,7 +1460,7 @@ RefPtr<BitmapTexture> TextureMapper::applyDropShadowFilter(RefPtr<BitmapTexture>
     RefPtr<BitmapTexture> contentTexture = texturePool.acquireTexture(textureSize, { BitmapTexture::Flags::SupportsAlpha });
     IntSize currentSize = textureSize;
     IntSize targetSize = currentSize;
-    float radius = float(dropShadowFilter.stdDeviation());
+    float radius = float(dropShadowFilter.stdDeviation()) * filterScale;
     bool shouldBlur = radius >= MinBlurRadius;
 
     if (shouldBlur) {
@@ -1143,6 +1483,7 @@ RefPtr<BitmapTexture> TextureMapper::applyDropShadowFilter(RefPtr<BitmapTexture>
         );
 
         FloatPoint targetPoint = dropShadowFilter.location();
+        targetPoint.scale(filterScale, filterScale);
 
         if (shouldBlur) {
             float scaleX = float(nextSize.width()) / currentSize.width();
@@ -1257,7 +1598,49 @@ RefPtr<BitmapTexture> TextureMapper::applySinglePassFilter(RefPtr<BitmapTexture>
     return resultTexture;
 }
 
-RefPtr<BitmapTexture> TextureMapper::applyFilters(RefPtr<BitmapTexture>& sourceTexture, const FilterOperations& filters, bool defersLastPass)
+#if defined(METROSURF)
+RefPtr<BitmapTexture> TextureMapper::applyBlurAndColorFilters(RefPtr<BitmapTexture>&& source, const FilterOperations& filters, FloatSize scale)
+{
+    RefPtr<BitmapTexture> previousSurface = currentSurface();
+    RefPtr<BitmapTexture> texture = WTF::move(source);
+    auto pass = [&](const IntSize& size, NOESCAPE const Function<void(const BitmapTexture&, const FloatRect&)>& draw) {
+        RefPtr<BitmapTexture> result = BitmapTexturePool::singleton().acquireTexture(size, { BitmapTexture::Flags::SupportsAlpha });
+        bindSurface(result.get());
+        draw(*texture, FloatRect({ }, size));
+        texture = WTF::move(result);
+    };
+
+    size_t index = 0;
+    for (const auto& filter : filters) {
+        bool isLast = ++index == filters.size();
+        if (filter->type() != FilterOperation::Type::Blur) {
+            texture = applySinglePassFilter(texture, filter, isLast);
+            continue;
+        }
+        FloatSize radius = scale * static_cast<const BlurFilterOperation&>(filter.get()).stdDeviation();
+        while (std::max(radius.width(), radius.height()) > GaussianBlurMaxRadius && texture->size().width() > 1 && texture->size().height() > 1) {
+            IntSize size((texture->size().width() + 1) / 2, (texture->size().height() + 1) / 2);
+            pass(size, [&](auto& from, auto& rect) {
+                drawTextureCopy(from, FloatRect({ }, from.size()), rect);
+            });
+            radius.scale(0.5);
+            scale.scale(0.5);
+        }
+        for (auto direction : { Direction::X, Direction::Y }) {
+            float directionRadius = std::min(direction == Direction::X ? radius.width() : radius.height(), GaussianBlurMaxRadius);
+            if (directionRadius < MinBlurRadius)
+                continue;
+            pass(texture->size(), [&](auto& from, auto& rect) {
+                drawBlurred(from, rect, directionRadius, direction);
+            });
+        }
+    }
+    bindSurface(previousSurface.get());
+    return texture;
+}
+#endif
+
+RefPtr<BitmapTexture> TextureMapper::applyFilters(RefPtr<BitmapTexture>& sourceTexture, const FilterOperations& filters, bool defersLastPass, float scale)
 {
     if (filters.isEmpty())
         return sourceTexture;
@@ -1269,7 +1652,7 @@ RefPtr<BitmapTexture> TextureMapper::applyFilters(RefPtr<BitmapTexture>& sourceT
     size_t i = 0;
     for (const auto& filter : filters) {
         bool lastFilter = lastFilterIndex == i;
-        surface = applyFilter(surface, filter, defersLastPass && lastFilter);
+        surface = applyFilter(surface, filter, defersLastPass && lastFilter, scale);
         ++i;
     }
 
@@ -1277,7 +1660,7 @@ RefPtr<BitmapTexture> TextureMapper::applyFilters(RefPtr<BitmapTexture>& sourceT
     return surface;
 }
 
-RefPtr<BitmapTexture> TextureMapper::applyFilter(RefPtr<BitmapTexture>& sourceTexture, const Ref<const FilterOperation>& filter, bool defersLastPass)
+RefPtr<BitmapTexture> TextureMapper::applyFilter(RefPtr<BitmapTexture>& sourceTexture, const Ref<const FilterOperation>& filter, bool defersLastPass, float scale)
 {
     switch (filter->type()) {
     case FilterOperation::Type::Grayscale:
@@ -1290,9 +1673,9 @@ RefPtr<BitmapTexture> TextureMapper::applyFilter(RefPtr<BitmapTexture>& sourceTe
     case FilterOperation::Type::Opacity:
         return applySinglePassFilter(sourceTexture, filter, defersLastPass);
     case FilterOperation::Type::Blur:
-        return applyBlurFilter(sourceTexture, static_cast<const BlurFilterOperation&>(filter.get()));
+        return applyBlurFilter(sourceTexture, static_cast<const BlurFilterOperation&>(filter.get()), scale);
     case FilterOperation::Type::DropShadow:
-        return applyDropShadowFilter(sourceTexture, static_cast<const DropShadowFilterOperation&>(filter.get()));
+        return applyDropShadowFilter(sourceTexture, static_cast<const DropShadowFilterOperation&>(filter.get()), scale);
     default:
         ASSERT_NOT_REACHED();
         return nullptr;
@@ -1331,6 +1714,9 @@ void TextureMapper::bindDefaultSurface()
 
 void TextureMapper::bindSurface(BitmapTexture *surface)
 {
+#if defined(METROSURF)
+    drawAllPlainAreas();
+#endif
     if (!surface) {
         bindDefaultSurface();
         return;
@@ -1393,7 +1779,7 @@ bool TextureMapper::beginRoundedRectClip(const TransformationMatrix& modelViewMa
     return true;
 }
 
-#if defined(WP81)
+#if defined(METROSURF)
 std::optional<FloatRect> TextureMapper::windowCullRect() const
 {
     if (!m_damage || data().currentSurface)
@@ -1418,12 +1804,24 @@ void TextureMapper::beginClip(const TransformationMatrix& modelViewMatrix, const
         return;
     }
 
-    if (beginScissorClip(modelViewMatrix, targetRect.rect()))
+    bool roundedInStencil = targetRect.hasNonZeroRadii() && targetRect.isRenderable() && !targetRect.isEmpty() && modelViewMatrix.isInvertible();
+
+    if (!roundedInStencil && beginScissorClip(modelViewMatrix, targetRect.rect()))
         return;
 
     data().initializeStencil();
 
     Ref<TextureMapperShaderProgram> program = data().getShaderProgram(TextureMapperShaderProgram::SolidColor);
+    RefPtr<TextureMapperShaderProgram> roundedProgram;
+    if (roundedInStencil) {
+        roundedProgram = data().getShaderProgram({ TextureMapperShaderProgram::TextureRGB, TextureMapperShaderProgram::RoundedRectClip });
+        const auto& radii = targetRect.radii();
+        const float rect[12] = { targetRect.rect().x(), targetRect.rect().y(), targetRect.rect().width(), targetRect.rect().height(),
+            radii.topLeft().width(), radii.topLeft().height(), radii.topRight().width(), radii.topRight().height(),
+            radii.bottomLeft().width(), radii.bottomLeft().height(), radii.bottomRight().width(), radii.bottomRight().height() };
+        auto inverse = modelViewMatrix.inverse().value().toColumnMajorFloatArray();
+        prepareRoundedRectClip(*roundedProgram, rect, inverse.data(), 1);
+    }
 
     glUseProgram(program->programID());
     glEnableVertexAttribArray(program->vertexLocation());
@@ -1455,13 +1853,20 @@ void TextureMapper::beginClip(const TransformationMatrix& modelViewMatrix, const
 
     // Now apply the current index to the new quad.
     glStencilOp(GL_REPLACE, GL_REPLACE, GL_REPLACE);
-    program->setMatrix(program->projectionMatrixLocation(), data().projectionMatrix);
-    program->setMatrix(program->modelViewMatrixLocation(), matrix);
+    auto& quadProgram = roundedProgram ? *roundedProgram : program.get();
+    if (roundedProgram) {
+        glUseProgram(quadProgram.programID());
+        glDisableVertexAttribArray(program->vertexLocation());
+        glEnableVertexAttribArray(quadProgram.vertexLocation());
+        glVertexAttribPointer(quadProgram.vertexLocation(), 2, GL_FLOAT, false, 0, 0);
+    }
+    quadProgram.setMatrix(quadProgram.projectionMatrixLocation(), data().projectionMatrix);
+    quadProgram.setMatrix(quadProgram.modelViewMatrixLocation(), matrix);
     glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
 
     // Clear the state.
     glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glDisableVertexAttribArray(program->vertexLocation());
+    glDisableVertexAttribArray(quadProgram.vertexLocation());
     glStencilMask(0);
 
     // Increase stencilIndex and apply stencil testing.
@@ -1588,6 +1993,9 @@ void TextureMapper::updateProjectionMatrix()
 
 void TextureMapper::drawTextureExternalOES(GLuint texture, OptionSet<TextureMapperFlags> flags, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity)
 {
+#if defined(METROSURF)
+    preparePlainAreas(PhoneQuad::Other, targetRect, modelViewMatrix);
+#endif
     flags.add(TextureMapperFlags::ShouldUseExternalOESTextureRect);
     Ref<TextureMapperShaderProgram> program = data().getShaderProgram(TextureMapperShaderProgram::Option::TextureExternalOES);
     drawTexturedQuadWithProgram(program.get(), { { texture, program->externalOESTextureLocation() } }, flags, targetRect, modelViewMatrix, opacity);
@@ -1595,6 +2003,9 @@ void TextureMapper::drawTextureExternalOES(GLuint texture, OptionSet<TextureMapp
 
 void TextureMapper::drawTextureExternalOESYUV(GLuint texture, OptionSet<TextureMapperFlags> flags, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity)
 {
+#if defined(METROSURF)
+    preparePlainAreas(PhoneQuad::Other, targetRect, modelViewMatrix);
+#endif
     flags.add(TextureMapperFlags::ShouldUseExternalOESTextureRect);
     Ref<TextureMapperShaderProgram> program = data().getShaderProgram(TextureMapperShaderProgram::Option::TextureExternalOESYUV);
     drawTexturedQuadWithProgram(program.get(), { { texture, program->externalOESYUVTextureLocation() } }, flags, targetRect, modelViewMatrix, opacity);

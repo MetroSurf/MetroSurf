@@ -220,7 +220,7 @@ protected:
 
     virtual bool isMediaSampleAllowed(const MediaSample&) const { return true; }
 
-#if defined(WP81)
+#if defined(METROSURF)
     virtual void didRemoveCodedFrames(const MediaTime& , const MediaTime& ) { }
 #endif
 

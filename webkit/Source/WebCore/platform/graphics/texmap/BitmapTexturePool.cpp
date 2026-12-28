@@ -27,6 +27,7 @@
 #include "config.h"
 #include "BitmapTexturePool.h"
 
+#include "PhoneGraphics.h"
 #if USE(TEXTURE_MAPPER)
 #include "GLContext.h"
 #include "GLContextWrapper.h"
@@ -45,6 +46,13 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(BitmapTexturePool);
 static constexpr size_t s_poolSizeLimitInBytes = BITMAP_TEXTURE_POOL_MAX_SIZE_IN_MB * MB;
 #else
 static constexpr size_t s_poolSizeLimitInBytes = std::numeric_limits<size_t>::max();
+#endif
+
+#if defined(METROSURF)
+WEBCORE_EXPORT std::atomic<size_t> g_texturePoolLimitBytes { s_poolSizeLimitInBytes };
+static size_t poolSizeLimitInBytes() { return g_texturePoolLimitBytes; }
+#else
+static size_t poolSizeLimitInBytes() { return s_poolSizeLimitInBytes; }
 #endif
 
 static constexpr Seconds s_releaseUnusedSecondsTolerance { 3_s };
@@ -124,6 +132,37 @@ void BitmapTexturePool::scheduleReleaseUnusedTextures()
     m_releaseUnusedTexturesTimer.startOneShot(m_releaseUnusedTexturesTimerInterval);
 }
 
+#if defined(METROSURF)
+size_t BitmapTexturePool::releaseRetiredTextures(const Vector<const BitmapTexture*>& retired)
+{
+    Locker locker { m_lock };
+    size_t released = 0;
+    m_textures.removeAllMatching([&](const Entry& entry) {
+        assertIsHeld(m_lock);
+        if (entry.texture->refCount() != 1 || !retired.contains(entry.texture.ptr()))
+            return false;
+        released += entry.texture->sizeInBytes();
+        return true;
+    });
+    m_poolSizeInBytes -= released;
+    exitLimitExceededModeIfNeeded();
+    return released;
+}
+
+void BitmapTexturePool::releaseAllUnusedTextures()
+{
+    Locker locker { m_lock };
+    m_textures.removeAllMatching([this](const Entry& entry) {
+        assertIsHeld(m_lock);
+        if (!entry.canBeReleased(MonotonicTime::infinity()))
+            return false;
+        m_poolSizeInBytes -= entry.texture->sizeInBytes();
+        return true;
+    });
+    exitLimitExceededModeIfNeeded();
+}
+#endif
+
 void BitmapTexturePool::releaseUnusedTexturesTimerFired()
 {
     Locker locker { m_lock };
@@ -189,7 +228,7 @@ void BitmapTexturePool::enterLimitExceededModeIfNeeded()
     if (m_onLimitExceededMode)
         return;
 
-    if (m_poolSizeInBytes > s_poolSizeLimitInBytes) {
+    if (m_poolSizeInBytes > poolSizeLimitInBytes()) {
         // If we allocated a new texture and this caused that we went over the size limit, enter limit exceeded mode,
         // set values for tolerance and interval for this mode, and trigger an immediate request to release textures.
         // While on limit exceeded mode, we are more aggressive releasing textures, by polling more often and keeping
@@ -209,7 +248,7 @@ void BitmapTexturePool::exitLimitExceededModeIfNeeded()
 
     // If we're in limit exceeded mode and the pool size has become smaller than the limit,
     // exit the limit exceeded mode and set the default values for interval and tolerance again.
-    if (m_poolSizeInBytes <= s_poolSizeLimitInBytes) {
+    if (m_poolSizeInBytes <= poolSizeLimitInBytes()) {
         m_onLimitExceededMode = false;
         m_releaseUnusedSecondsTolerance = s_releaseUnusedSecondsTolerance;
         m_releaseUnusedTexturesTimerInterval = s_releaseUnusedTexturesTimerInterval;

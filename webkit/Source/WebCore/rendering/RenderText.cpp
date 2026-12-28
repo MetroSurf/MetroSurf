@@ -110,7 +110,7 @@ struct SameSizeAsRenderText : public RenderObject {
     uint32_t bitfields : 14;
 };
 
-#if !defined(WP81)
+#if !defined(METROSURF)
 static_assert(sizeof(RenderText) == sizeof(SameSizeAsRenderText), "RenderText should stay small");
 #endif
 

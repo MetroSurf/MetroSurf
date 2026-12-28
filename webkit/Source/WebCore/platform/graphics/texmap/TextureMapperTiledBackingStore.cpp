@@ -51,11 +51,11 @@ void TextureMapperTiledBackingStore::paintToTextureMapper(TextureMapper& texture
 {
     updateContentsFromImageIfNeeded(textureMapper);
     TransformationMatrix adjustedTransform = transform * adjustedTransformForRect(targetRect);
-#if defined(WP81)
+#if defined(METROSURF)
     auto cullRect = textureMapper.windowCullRect();
 #endif
     for (auto& tile : m_tiles) {
-#if defined(WP81)
+#if defined(METROSURF)
         if (TextureMapper::isOutside(cullRect, adjustedTransform, tile.rect()))
             continue;
 #endif

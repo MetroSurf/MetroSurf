@@ -26,6 +26,7 @@
 #include "config.h"
 #include "MarkedBlock.h"
 
+#include "EngineHooks.h"
 #include "AlignedMemoryAllocator.h"
 #include "FreeListInlines.h"
 #include "JSCJSValueInlines.h"
@@ -49,9 +50,9 @@ static constexpr bool verbose = false;
 static constexpr bool computeBalance = false;
 static size_t balance;
 
-#if defined(WP81)
-void* (*g_wp81AllocateMarkedBlock)(size_t blockSize);
-bool (*g_wp81ReleaseMarkedBlock)(void* block);
+#if defined(METROSURF)
+void* (*g_allocateMarkedBlock)(size_t blockSize);
+bool (*g_releaseMarkedBlock)(void* block);
 #endif
 
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(MarkedBlock);
@@ -64,8 +65,8 @@ MarkedBlock::Handle* MarkedBlock::tryCreate(JSC::Heap& heap, AlignedMemoryAlloca
         if (!(balance % 10))
             dataLog("MarkedBlock Balance: ", balance, "\n");
     }
-#if defined(WP81)
-    void* blockSpace = g_wp81AllocateMarkedBlock ? g_wp81AllocateMarkedBlock(blockSize) : nullptr;
+#if defined(METROSURF)
+    void* blockSpace = g_allocateMarkedBlock ? g_allocateMarkedBlock(blockSize) : nullptr;
     if (!blockSpace)
         blockSpace = alignedMemoryAllocator->tryAllocateAlignedMemory(blockSize, blockSize);
 #else
@@ -96,8 +97,8 @@ MarkedBlock::Handle::~Handle()
     }
     m_directory->removeBlock(this, BlockDirectory::WillDeleteBlock::Yes);
     m_block->~MarkedBlock();
-#if defined(WP81)
-    if (!g_wp81ReleaseMarkedBlock || !g_wp81ReleaseMarkedBlock(m_block))
+#if defined(METROSURF)
+    if (!g_releaseMarkedBlock || !g_releaseMarkedBlock(m_block))
 #endif
     m_alignedMemoryAllocator->freeAlignedMemory(m_block);
     heap.didFreeBlock(blockSize);

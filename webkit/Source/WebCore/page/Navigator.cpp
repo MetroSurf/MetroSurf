@@ -53,9 +53,12 @@
 #include "ShareData.h"
 #include "ShareDataReader.h"
 #include "SharedBuffer.h"
+#if defined(METROSURF)
+#endif
 #include "UserAgentStringData.h"
 #include "UserAgentStringParser.h"
 #include "inspector/InspectorInstrumentation.h"
+#include "PageHooks.h"
 #include <JavaScriptCore/ConsoleTypes.h>
 #include <optional>
 #include <wtf/Language.h>
@@ -453,10 +456,19 @@ void Navigator::clearAppBadge(ScriptExecutionContext& callingContext, Ref<Deferr
     setAppBadge(callingContext, 0, WTF::move(promise));
 }
 
+#if defined(METROSURF)
+static int s_maxTouchPoints = 5;
+
+void setMaxTouchPoints(int points)
+{
+    s_maxTouchPoints = points;
+}
+#endif
+
 int Navigator::maxTouchPoints() const
 {
-#if defined(WP81)
-    return 5;
+#if defined(METROSURF)
+    return s_maxTouchPoints;
 #endif
 #if ENABLE(IOS_TOUCH_EVENTS) && !PLATFORM(MACCATALYST)
     RefPtr document = this->document();

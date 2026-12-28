@@ -56,7 +56,46 @@ public:
     IntSize offset;
     TextureMapperLayer* backdropLayer { nullptr };
     TextureMapperLayer* replicaLayer { nullptr };
+#if defined(METROSURF)
+    bool reachedBackdrop { false };
+    bool keepsWholePicture { false };
+    TransformationMatrix surfaceTransform;
+    Vector<FloatRect>* backdropRects { nullptr };
+    const TextureMapperLayer::Cover* cover { nullptr };
+#endif
 };
+
+#if defined(METROSURF)
+struct TextureMapperLayer::BlurredPicture {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(BlurredPicture);
+    RefPtr<BitmapTexture> texture;
+    FilterOperations filters;
+    uint64_t contents { 0 };
+    TransformationMatrix transform;
+    FloatRect rect;
+};
+
+struct TextureMapperLayer::FilteredState {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(FilteredState);
+    FilterOperations filters;
+    uint64_t contents { 0 };
+    TransformationMatrix transform;
+    float opacity { 1 };
+    FloatRect rect;
+    unsigned frame { 0 };
+};
+
+static unsigned s_damageFrame;
+static unsigned s_allContentsVersion;
+
+void TextureMapperLayer::allContentsChanged()
+{
+    ++s_allContentsVersion;
+}
+#if ENABLE(DAMAGE_TRACKING)
+static FloatRect transformRectFromLayerToGlobalCoordinateSpace(const FloatRect&, const TransformationMatrix&, const TextureMapperPaintOptions&);
+#endif
+#endif
 
 struct TextureMapperLayer::ComputeTransformData {
     double zNear { 0 };
@@ -259,6 +298,10 @@ void TextureMapperLayer::computeTransformsRecursive(ComputeTransformData& data)
             parentTransform = m_parent->m_layerTransforms.combinedForChildren;
         else if (m_effectTarget)
             parentTransform = m_effectTarget->m_layerTransforms.combined;
+#if defined(METROSURF)
+        if (m_viewTransform)
+            parentTransform = TransformationMatrix(*m_viewTransform).multiply(parentTransform);
+#endif
 
         const float originX = m_state.anchorPoint.x() * m_state.size.width();
         const float originY = m_state.anchorPoint.y() * m_state.size.height();
@@ -281,6 +324,16 @@ void TextureMapperLayer::computeTransformsRecursive(ComputeTransformData& data)
             m_layerTransforms.combinedForChildren.flatten();
         m_layerTransforms.combinedForChildren.multiply(m_state.childrenTransform);
         m_layerTransforms.combinedForChildren.translate3d(-originX, -originY, -m_state.anchorPoint.z());
+#if defined(METROSURF)
+        auto applyContentsTransform = [&](TransformationMatrix& forChildren) {
+            if (!m_contentsTransform)
+                return;
+            forChildren.translate(m_state.boundsOrigin.x(), m_state.boundsOrigin.y());
+            forChildren.multiply(*m_contentsTransform);
+            forChildren.translate(-m_state.boundsOrigin.x(), -m_state.boundsOrigin.y());
+        };
+        applyContentsTransform(m_layerTransforms.combinedForChildren);
+#endif
 
 #if USE(COORDINATED_GRAPHICS)
         // Compute transforms for the future as well.
@@ -289,6 +342,10 @@ void TextureMapperLayer::computeTransformsRecursive(ComputeTransformData& data)
             futureParentTransform = m_parent->m_layerTransforms.futureCombinedForChildren;
         else if (m_effectTarget)
             futureParentTransform = m_effectTarget->m_layerTransforms.futureCombined;
+#if defined(METROSURF)
+        if (m_viewTransform)
+            futureParentTransform = TransformationMatrix(*m_viewTransform).multiply(futureParentTransform);
+#endif
 
         m_layerTransforms.futureCombined = futureParentTransform;
         m_layerTransforms.futureCombined
@@ -302,6 +359,9 @@ void TextureMapperLayer::computeTransformsRecursive(ComputeTransformData& data)
             m_layerTransforms.futureCombinedForChildren.flatten();
         m_layerTransforms.futureCombinedForChildren.multiply(m_state.childrenTransform);
         m_layerTransforms.futureCombinedForChildren.translate3d(-originX, -originY, -m_state.anchorPoint.z());
+#if defined(METROSURF)
+        applyContentsTransform(m_layerTransforms.futureCombinedForChildren);
+#endif
 #endif
 
 #if ENABLE(DAMAGE_TRACKING)
@@ -353,6 +413,14 @@ void TextureMapperLayer::computeTransformsRecursive(ComputeTransformData& data)
 #endif
 }
 
+#if defined(METROSURF)
+void TextureMapperLayer::computeTransforms()
+{
+    ComputeTransformData data;
+    computeTransformsRecursive(data);
+}
+#endif
+
 void TextureMapperLayer::prepareForPainting(TextureMapper& textureMapper)
 {
     processDescendantLayersFlatteningRequirements();
@@ -395,6 +463,11 @@ void TextureMapperLayer::collectDamage(TextureMapper& textureMapper, Damage& dam
 {
     TextureMapperPaintOptions options(textureMapper);
     options.surface = textureMapper.currentSurface();
+#if defined(METROSURF)
+    Vector<FloatRect> backdropRects;
+    options.backdropRects = &backdropRects;
+    ++s_damageFrame;
+#endif
 
     collectDamageRecursive(options, damage);
 
@@ -405,11 +478,27 @@ void TextureMapperLayer::collectDamage(TextureMapper& textureMapper, Damage& dam
     for (const auto& rect : *m_damageInGlobalCoordinateSpace)
         damage.add(intersection(rect, clipBounds));
     *m_damageInGlobalCoordinateSpace = Damage(m_state.size);
+#if defined(METROSURF)
+    for (bool grows = true; grows; ) {
+        grows = false;
+        for (auto& rect : backdropRects) {
+            if (rect.isEmpty() || damage.isEmpty() || !rect.intersects(FloatRect(damage.bounds())))
+                continue;
+            damage.add(rect);
+            rect = { };
+            grows = true;
+        }
+    }
+#endif
 }
 
 void TextureMapperLayer::collectDamageRecursive(TextureMapperPaintOptions& options, Damage& damage)
 {
     if (!isVisible()) {
+#if defined(METROSURF)
+        if (auto earlier = std::exchange(m_filteredState, nullptr))
+            damage.add(earlier->rect);
+#endif
         if (m_collectDamageDespiteBeingInvisible)
             m_collectDamageDespiteBeingInvisible = false;
         else
@@ -418,6 +507,12 @@ void TextureMapperLayer::collectDamageRecursive(TextureMapperPaintOptions& optio
 
     SetForScope scopedOpacity(options.opacity, options.opacity * m_currentOpacity);
 
+#if defined(METROSURF)
+    if (hasFilters() && !preserves3D() && !isFlattened()) {
+        collectDamageSelfChildrenReplicaFilterAndMask(options, damage);
+        return;
+    }
+#endif
     if (preserves3D() || isFlattened() || shouldBlend())
         collectDamageSelfAndChildren(options, damage);
     else
@@ -426,6 +521,15 @@ void TextureMapperLayer::collectDamageRecursive(TextureMapperPaintOptions& optio
 
 void TextureMapperLayer::collectDamageSelfAndChildren(TextureMapperPaintOptions& options, Damage& damage)
 {
+#if defined(METROSURF)
+    if (m_state.backdropLayer && options.backdropRects) {
+        TransformationMatrix transform;
+        transform.translate(options.offset.width(), options.offset.height());
+        transform.multiply(options.transform);
+        transform.multiply(m_layerTransforms.combined);
+        options.backdropRects->append(transformRectFromLayerToGlobalCoordinateSpace(m_state.backdropFiltersRect.rect(), transform, options));
+    }
+#endif
     collectDamageSelf(options, damage);
 
     bool shouldClip = (m_state.masksToBounds || m_state.contentsRectClipsDescendants) && !m_state.preserves3D;
@@ -491,7 +595,17 @@ void TextureMapperLayer::collectDamageSelf(TextureMapperPaintOptions& options, D
         return;
     }
 
+#if defined(METROSURF)
+    bool isUnchangedPicture = false;
+    if (m_contentsLayer && m_contentsKind == ContentsKind::Picture) {
+        isUnchangedPicture = m_pictureState && m_pictureState->frame + 1 == s_damageFrame && m_pictureState->contents == m_contentsLayer && m_pictureState->rect == m_state.contentsRect
+            && m_pictureState->clippingRect == m_state.contentsClippingRect && m_pictureState->tileSize == m_state.contentsTileSize && m_pictureState->tilePhase == m_state.contentsTilePhase;
+        m_pictureState = PictureState { m_contentsLayer, m_state.contentsRect, m_state.contentsClippingRect, m_state.contentsTileSize, m_state.contentsTilePhase, s_damageFrame };
+    }
+    if (m_contentsLayer && !isUnchangedPicture && (!m_damageInLayerCoordinateSpace || m_damageInLayerCoordinateSpace->isEmpty())) {
+#else
     if (m_contentsLayer && (!m_damageInLayerCoordinateSpace || m_damageInLayerCoordinateSpace->isEmpty())) {
+#endif
         // Layers with content layer are fully damaged for now.
         // FIXME: Remove that special case.
         damageWholeLayer();
@@ -546,6 +660,26 @@ void TextureMapperLayer::collectDamageSelfChildrenFilterAndMask(TextureMapperPai
         }
     }
 
+#if defined(METROSURF)
+    if (!m_state.replicaLayer && !options.replicaLayer) {
+        auto rect = std::exchange(m_accumulatedOverlapRegionDamage, { });
+        TransformationMatrix transform(options.transform);
+        transform.multiply(m_layerTransforms.combined);
+        auto contents = contentsKey();
+        bool isSame = m_filteredState && m_filteredState->frame + 1 == s_damageFrame && m_filteredState->contents == contents && m_filteredState->rect == rect
+            && m_filteredState->opacity == options.opacity && m_filteredState->transform == transform && m_filteredState->filters == m_currentFilters;
+        if (isSame) {
+            m_filteredState->frame = s_damageFrame;
+            return;
+        }
+        if (!rect.isEmpty())
+            damage.add(rect);
+        if (m_filteredState && !m_filteredState->rect.isEmpty())
+            damage.add(m_filteredState->rect);
+        m_filteredState = makeUnique<FilteredState>(FilteredState { m_currentFilters, contents, transform, options.opacity, rect, s_damageFrame });
+        return;
+    }
+#endif
     if (!m_accumulatedOverlapRegionDamage.isEmpty())
         damage.add(m_accumulatedOverlapRegionDamage);
 }
@@ -574,6 +708,13 @@ void TextureMapperLayer::damageWholeLayerIncludingItsRectFromPreviousFrame()
 
 void TextureMapperLayer::paintSelf(TextureMapperPaintOptions& options)
 {
+#if defined(METROSURF)
+    if (options.cover) {
+        if (options.cover->path.last() != this)
+            return;
+        options.cover = nullptr;
+    }
+#endif
     if (!m_state.visible || !m_state.contentsVisible)
         return;
     auto targetRect = layerRect();
@@ -586,7 +727,7 @@ void TextureMapperLayer::paintSelf(TextureMapperPaintOptions& options)
     transform.multiply(options.transform);
     transform.multiply(m_layerTransforms.combined);
 
-#if defined(WP81)
+#if defined(METROSURF)
     if (TextureMapper::isOutside(options.textureMapper.windowCullRect(), transform, targetRect))
         return;
 #endif
@@ -659,8 +800,12 @@ void TextureMapperLayer::paintBackdrop(TextureMapperPaintOptions& options)
 
 void TextureMapperLayer::paintSelfAndChildren(TextureMapperPaintOptions& options)
 {
-    if (m_state.backdropLayer && m_state.backdropLayer == options.backdropLayer)
+    if (m_state.backdropLayer && m_state.backdropLayer == options.backdropLayer) {
+#if defined(METROSURF)
+        options.reachedBackdrop = !options.keepsWholePicture;
+#endif
         return;
+    }
 
     if (m_state.backdropLayer && !options.backdropLayer)
         paintBackdrop(options);
@@ -693,8 +838,13 @@ void TextureMapperLayer::paintSelfAndChildren(TextureMapperPaintOptions& options
     }
 
     if (!isFlattened() || m_flattenedLayer->needsUpdate()) {
-        for (auto* child : m_children)
+        for (auto* child : m_children) {
             child->paintRecursive(options);
+#if defined(METROSURF)
+            if (options.reachedBackdrop)
+                break;
+#endif
+        }
     }
 
     if (shouldClip)
@@ -738,6 +888,10 @@ void TextureMapperLayer::paintSelfAndChildrenWithReplica(TextureMapperPaintOptio
         SetForScope scopedTransform(options.transform, options.transform);
         options.transform.multiply(replicaTransform());
         paintSelfAndChildren(options);
+#if defined(METROSURF)
+        if (options.reachedBackdrop)
+            return;
+#endif
     }
 
     paintSelfAndChildren(options);
@@ -1010,10 +1164,16 @@ void TextureMapperLayer::paintUsingOverlapRegions(TextureMapperPaintOptions& opt
     nonOverlapRegion.translate(options.offset);
     auto rects = nonOverlapRegion.rects();
 
+#if defined(METROSURF)
+    bool reachedBackdrop = false;
+#endif
     for (auto& rect : rects) {
         options.textureMapper.beginClip(TransformationMatrix(), FloatRoundedRect(rect));
         paintSelfChildrenReplicaFilterAndMask(options);
         options.textureMapper.endClip();
+#if defined(METROSURF)
+        reachedBackdrop |= std::exchange(options.reachedBackdrop, false);
+#endif
     }
 
     rects = overlapRegion.rects();
@@ -1031,9 +1191,15 @@ void TextureMapperLayer::paintUsingOverlapRegions(TextureMapperPaintOptions& opt
                 tileRect.intersect(rect);
 
                 paintWithIntermediateSurface(options, tileRect);
+#if defined(METROSURF)
+                reachedBackdrop |= std::exchange(options.reachedBackdrop, false);
+#endif
             }
         }
     }
+#if defined(METROSURF)
+    options.reachedBackdrop = reachedBackdrop;
+#endif
 }
 
 Vector<IntRect, 1> TextureMapperLayer::computeConsolidatedOverlapRegionRects(TextureMapperPaintOptions& options)
@@ -1065,6 +1231,10 @@ Vector<IntRect, 1> TextureMapperLayer::computeConsolidatedOverlapRegionRects(Tex
 
 void TextureMapperLayer::paintSelfChildrenFilterAndMask(TextureMapperPaintOptions& options)
 {
+#if defined(METROSURF)
+    if (paintBlurred(options))
+        return;
+#endif
     IntSize maxTextureSize = options.textureMapper.maxTextureSize();
     for (auto& rect : computeConsolidatedOverlapRegionRects(options)) {
         for (int x = rect.x(); x < rect.maxX(); x += maxTextureSize.width()) {
@@ -1089,7 +1259,12 @@ void TextureMapperLayer::paintIntoSurface(TextureMapperPaintOptions& options)
 {
     options.textureMapper.bindSurface(options.surface.get());
     if (m_isBackdrop) {
+#if defined(METROSURF)
+        SetForScope scopedTransform(options.transform, options.surfaceTransform);
+        SetForScope scopedReached(options.reachedBackdrop, false);
+#else
         SetForScope scopedTransform(options.transform, TransformationMatrix());
+#endif
         SetForScope scopedReplicaLayer(options.replicaLayer, nullptr);
         SetForScope scopedBackdropLayer(options.backdropLayer, this);
         backdropRootLayer().paintSelfAndChildren(options);
@@ -1099,7 +1274,14 @@ void TextureMapperLayer::paintIntoSurface(TextureMapperPaintOptions& options)
     bool hasMask = !!m_state.maskLayer;
     bool hasReplicaMask = options.replicaLayer == this && m_state.replicaLayer->m_state.maskLayer;
     bool defersLastFilterPass = !hasMask && !hasReplicaMask;
+#if defined(METROSURF)
+    TransformationMatrix filterTransform(options.transform);
+    filterTransform.multiply(m_layerTransforms.combined);
+    float filterScale = filterTransform.isAffine() ? std::hypot(filterTransform.a(), filterTransform.b()) : 1;
+    options.surface = options.textureMapper.applyFilters(options.surface, m_currentFilters, defersLastFilterPass, filterScale);
+#else
     options.surface = options.textureMapper.applyFilters(options.surface, m_currentFilters, defersLastFilterPass);
+#endif
     options.textureMapper.bindSurface(options.surface.get());
     if (hasMask)
         m_state.maskLayer->applyMask(options);
@@ -1173,30 +1355,287 @@ void TextureMapperLayer::paintRecursive(TextureMapperPaintOptions& options)
 {
     if (!isVisible())
         return;
+#if defined(METROSURF)
+    if (options.reachedBackdrop)
+        return;
+    if (options.cover && !options.cover->path.contains(this))
+        return;
+#endif
 
     SetForScope scopedOpacity(options.opacity, options.opacity * m_currentOpacity);
 
     if (preserves3D())
         paintWith3DRenderingContext(options);
+#if defined(METROSURF)
+    else if (TextureMapper::phoneCanBlend(m_state.blendMode) || m_state.isolatesBlending)
+        paintBlended(options);
+#endif
     else if (isFlattened())
         paintFlattened(options);
+#if defined(METROSURF)
+    else if (shouldBlend() && hasFilters() && !m_state.maskLayer && !m_state.replicaLayer)
+        paintSelfChildrenReplicaFilterAndMask(options);
+#endif
     else if (shouldBlend())
         paintUsingOverlapRegions(options);
     else
         paintSelfChildrenReplicaFilterAndMask(options);
 }
 
+#if defined(METROSURF)
+void TextureMapperLayer::paintBlended(TextureMapperPaintOptions& options)
+{
+    bool reachedBackdrop = false;
+    IntSize maxTextureSize = options.textureMapper.maxTextureSize();
+    for (auto& rect : computeConsolidatedOverlapRegionRects(options)) {
+        for (int x = rect.x(); x < rect.maxX(); x += maxTextureSize.width()) {
+            for (int y = rect.y(); y < rect.maxY(); y += maxTextureSize.height()) {
+                IntRect tileRect(IntPoint(x, y), maxTextureSize);
+                tileRect.intersect(rect);
+                auto surface = BitmapTexturePool::singleton().acquireTexture(tileRect.size(), { BitmapTexture::Flags::SupportsAlpha });
+                {
+                    SetForScope scopedSurface(options.surface, surface.ptr());
+                    SetForScope scopedOffset(options.offset, -toIntSize(tileRect.location()));
+                    SetForScope scopedOpacity(options.opacity, 1);
+                    options.textureMapper.bindSurface(options.surface.get());
+                    if (isFlattened())
+                        paintFlattened(options);
+                    else
+                        paintSelfChildrenReplicaFilterAndMask(options);
+                }
+                reachedBackdrop |= std::exchange(options.reachedBackdrop, false);
+                options.textureMapper.bindSurface(options.surface.get());
+                options.textureMapper.phoneSetBlendMode(m_state.blendMode);
+                tileRect.move(options.offset);
+                options.textureMapper.drawTexture(surface.get(), tileRect, { }, options.opacity);
+                options.textureMapper.phoneSetBlendMode(BlendMode::Normal);
+            }
+        }
+    }
+    options.reachedBackdrop = reachedBackdrop;
+}
+
+uint64_t TextureMapperLayer::contentsKey(bool isRoot) const
+{
+    uint64_t key = 14695981039346656037ull;
+    auto add = [&](uint64_t value) {
+        key = (key ^ value) * 1099511628211ull;
+        key ^= key >> 29;
+    };
+    add(reinterpret_cast<uintptr_t>(this));
+    add(m_contentsVersion);
+    add(std::bit_cast<uint32_t>(m_state.boundsOrigin.x()));
+    add(std::bit_cast<uint32_t>(m_state.boundsOrigin.y()));
+    if (isRoot)
+        add(s_allContentsVersion);
+    else {
+        add(std::bit_cast<uint32_t>(m_currentOpacity));
+        add(std::bit_cast<uint32_t>(m_state.pos.x()));
+        add(std::bit_cast<uint32_t>(m_state.pos.y()));
+        for (float value : m_layerTransforms.localTransform.toColumnMajorFloatArray())
+            add(std::bit_cast<uint32_t>(value));
+    }
+    for (auto* layer : { m_state.maskLayer.get(), m_state.replicaLayer.get(), m_state.backdropLayer.get() })
+        add(layer ? layer->contentsKey(false) : 0);
+    for (auto* child : m_children)
+        add(child->contentsKey(false));
+    return key;
+}
+
+bool TextureMapperLayer::findCover(FloatRect clip, bool canCover, Vector<TextureMapperLayer*, 16>& path, Cover& cover)
+{
+    if (!isVisible())
+        return true;
+    if (m_state.backdropLayer || m_state.replicaLayer || preserves3D() || isFlattened())
+        return false;
+    for (auto& filter : m_currentFilters) {
+        if (filter->type() == FilterOperation::Type::DropShadow)
+            return false;
+    }
+
+    canCover = canCover && m_currentOpacity >= 1 && !hasFilters() && !m_state.maskLayer && !m_state.isolatesBlending && !TextureMapper::phoneCanBlend(m_state.blendMode);
+    auto& transform = m_layerTransforms.combined;
+    canCover = canCover && transform.isAffine() && !transform.b() && !transform.c() && transform.a() > 0 && transform.d() > 0;
+
+    path.append(this);
+    auto removeFromPath = WTF::makeScopeExit([&] {
+        path.removeLast();
+    });
+    if (canCover && m_contentsLayer && m_contentsKind == ContentsKind::Opaque && m_state.visible && m_state.contentsVisible && !layerRect().isEmpty()
+        && m_state.contentsTileSize.isEmpty() && !m_state.solidColor.isVisible() && !m_state.contentsClippingRect.hasNonZeroRadii()) {
+        auto rect = intersection(m_state.contentsRect, m_state.contentsClippingRect.rect());
+        auto shown = intersection(transform.mapRect(rect), clip);
+        IntPoint corner(clampTo<int>(std::ceil(shown.x())), clampTo<int>(std::ceil(shown.y())));
+        IntRect pixels(corner, IntSize(clampTo<int>(std::floor(shown.maxX())) - corner.x(), clampTo<int>(std::floor(shown.maxY())) - corner.y()));
+        if (!pixels.isEmpty() && pixels.size().unclampedArea() > cover.rect.size().unclampedArea())
+            cover = { path, pixels };
+    }
+
+    if ((m_state.masksToBounds || m_state.contentsRectClipsDescendants) && canCover) {
+        if (m_state.contentsRectClipsDescendants) {
+            canCover = !m_state.contentsClippingRect.hasNonZeroRadii();
+            clip.intersect(transform.mapRect(m_state.contentsClippingRect.rect()));
+        } else {
+            auto rect = layerRect();
+            rect.move(m_state.boundsOrigin.x(), m_state.boundsOrigin.y());
+            clip.intersect(transform.mapRect(rect));
+        }
+    }
+    for (auto* child : m_children) {
+        if (!child->findCover(clip, canCover, path, cover))
+            return false;
+    }
+    return true;
+}
+
+std::optional<TextureMapperLayer::Cover> TextureMapperLayer::phoneFindCover(const IntRect& window)
+{
+    Vector<TextureMapperLayer*, 16> path;
+    Cover cover;
+    if (!findCover(FloatRect(window), true, path, cover) || cover.rect.isEmpty())
+        return std::nullopt;
+    return cover;
+}
+
+void TextureMapperLayer::paintFromCover(TextureMapper& textureMapper, const Cover& cover)
+{
+    TextureMapperPaintOptions options(textureMapper);
+    options.surface = textureMapper.currentSurface();
+    options.cover = &cover;
+    paintRecursive(options);
+}
+
+bool TextureMapperLayer::paintBlurred(TextureMapperPaintOptions& options)
+{
+    static constexpr int64_t mostPixels = 1 << 20;
+
+    if (m_state.maskLayer || m_state.replicaLayer || options.replicaLayer)
+        return false;
+    float radius = 0;
+    for (auto& filter : m_currentFilters) {
+        if (filter->type() == FilterOperation::Type::DropShadow)
+            return false;
+        if (filter->type() == FilterOperation::Type::Blur)
+            radius = std::max<float>(radius, static_cast<const BlurFilterOperation&>(filter.get()).stdDeviation());
+    }
+    TransformationMatrix transform(options.transform);
+    transform.multiply(m_layerTransforms.combined);
+    if (!radius || !transform.isAffine())
+        return false;
+    FloatSize scale(std::hypot(transform.a(), transform.c()), std::hypot(transform.b(), transform.d()));
+    float widestRadius = radius * std::max(scale.width(), scale.height());
+    radius *= std::min(scale.width(), scale.height());
+
+    Region region, unused;
+    ComputeOverlapRegionData data { ComputeOverlapRegionMode::Union, IntRect(-8192, -8192, 16384, 16384), region, unused };
+    computeOverlapRegions(data, options.transform, false);
+    IntRect bounds = region.bounds();
+    IntRect clip = options.textureMapper.clipBounds();
+    clip.move(-options.offset);
+    if (!bounds.intersects(clip))
+        return true;
+
+    int reduction = radius >= 48 ? 8 : radius >= 24 ? 4 : radius >= 4 ? 2 : 1;
+    auto pixels = [&](const IntRect& rect) {
+        return static_cast<int64_t>(rect.width()) * rect.height() / (reduction * reduction);
+    };
+    bool keeps = !m_isBackdrop && pixels(bounds) <= mostPixels;
+    auto draw = [&](const BitmapTexture& texture, FloatRect rect) {
+        rect.move(options.offset);
+        options.textureMapper.bindSurface(options.surface.get());
+        options.textureMapper.drawTexture(texture, rect, { }, options.opacity);
+    };
+
+    uint64_t contents = keeps ? contentsKey() : 0;
+    if (keeps && m_blurredPicture && m_blurredPicture->contents == contents && m_blurredPicture->filters == m_currentFilters) {
+        auto& earlier = m_blurredPicture->transform;
+        auto isSame = [](double a, double b) { return std::abs(a - b) < 0.0001; };
+        if (isSame(earlier.a(), transform.a()) && isSame(earlier.b(), transform.b()) && isSame(earlier.c(), transform.c()) && isSame(earlier.d(), transform.d())) {
+            auto rect = m_blurredPicture->rect;
+            rect.move(transform.e() - earlier.e(), transform.f() - earlier.f());
+            draw(*m_blurredPicture->texture, rect);
+            return true;
+        }
+    }
+    m_blurredPicture = nullptr;
+
+    if (!keeps) {
+        if (!m_isBackdrop)
+            clip.inflate(std::ceil(widestRadius * 3));
+        bounds.intersect(clip);
+    }
+    if (reduction > 1) {
+        static constexpr int step = 8;
+        auto down = [](int value) { return value & ~(step - 1); };
+        IntPoint corner(down(bounds.x()), down(bounds.y()));
+        bounds = IntRect(corner, IntSize(down(bounds.maxX() + step - 1) - corner.x(), down(bounds.maxY() + step - 1) - corner.y()));
+    }
+    IntSize size(bounds.width() / reduction, bounds.height() / reduction);
+    IntSize maxTextureSize = options.textureMapper.maxTextureSize();
+    if (size.width() > maxTextureSize.width() || size.height() > maxTextureSize.height())
+        return false;
+
+    RefPtr<BitmapTexture> surface = BitmapTexturePool::singleton().acquireTexture(size, { BitmapTexture::Flags::SupportsAlpha });
+    {
+        TransformationMatrix toSurface;
+        toSurface.scale(1. / reduction);
+        toSurface.translate(-bounds.x(), -bounds.y());
+        TransformationMatrix surfaceTransform(toSurface);
+        surfaceTransform.multiply(options.surfaceTransform);
+        TransformationMatrix paintTransform(toSurface);
+        paintTransform.multiply(options.transform);
+
+        SetForScope scopedSurface(options.surface, surface);
+        SetForScope scopedOffset(options.offset, IntSize());
+        SetForScope scopedOpacity(options.opacity, 1);
+        SetForScope scopedSurfaceTransform(options.surfaceTransform, surfaceTransform);
+        SetForScope scopedTransform(options.transform, m_isBackdrop ? surfaceTransform : paintTransform);
+        SetForScope scopedReached(options.reachedBackdrop, false);
+        options.textureMapper.bindSurface(surface.get());
+        if (m_isBackdrop) {
+            SetForScope scopedBackdropLayer(options.backdropLayer, this);
+            backdropRootLayer().paintSelfAndChildren(options);
+        } else
+            paintSelfAndChildren(options);
+    }
+    auto result = options.textureMapper.applyBlurAndColorFilters(WTF::move(surface), m_currentFilters, scale * (1.f / reduction));
+    draw(*result, FloatRect(bounds));
+    if (keeps)
+        m_blurredPicture = makeUnique<BlurredPicture>(BlurredPicture { WTF::move(result), m_currentFilters, contents, transform, FloatRect(bounds) });
+    return true;
+}
+
+void TextureMapperLayer::setBlendMode(BlendMode blendMode, bool isolatesBlending)
+{
+#if ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && (m_state.blendMode != blendMode || m_state.isolatesBlending != isolatesBlending))
+        damageWholeLayer();
+#endif
+    m_state.blendMode = blendMode;
+    m_state.isolatesBlending = isolatesBlending;
+}
+#endif
+
 void TextureMapperLayer::paintFlattened(TextureMapperPaintOptions& options)
 {
     // If painting a backdrop for a flattened layer, processing should stop here.
     // Only the elements up to the flattened layer need to be painted into the backdrop buffer.
-    if (m_state.backdropLayer && m_state.backdropLayer == options.backdropLayer)
+    if (m_state.backdropLayer && m_state.backdropLayer == options.backdropLayer) {
+#if defined(METROSURF)
+        options.reachedBackdrop = !options.keepsWholePicture;
+#endif
         return;
+    }
 
     if (m_state.backdropLayer && !options.backdropLayer)
         paintBackdrop(options);
 
     if (m_flattenedLayer->needsUpdate()) {
+#if defined(METROSURF)
+        SetForScope scopedSurfaceTransform(options.surfaceTransform, TransformationMatrix());
+        SetForScope scopedReached(options.reachedBackdrop, false);
+        SetForScope scopedKeepsWhole(options.keepsWholePicture, true);
+#endif
         SetForScope scopedOffset(options.offset, IntSize());
         SetForScope scopedTransform(options.transform, TransformationMatrix());
         SetForScope scopedCombinedTransform(m_layerTransforms.combined, TransformationMatrix());
@@ -1217,6 +1656,10 @@ void TextureMapperLayer::paintWith3DRenderingContext(TextureMapperPaintOptions& 
 
     TextureMapperLayer3DRenderingContext context;
     context.paint(options.textureMapper, layers, [&](TextureMapperLayer* layer, const ClipPath& clipPath) {
+#if defined(METROSURF)
+        if (options.reachedBackdrop)
+            return;
+#endif
         if (!clipPath.isEmpty())
             options.textureMapper.beginClip(layer->toSurfaceTransform(), clipPath);
 
@@ -1253,6 +1696,14 @@ void TextureMapperLayer::collect3DRenderingContextLayers(Vector<TextureMapperLay
 
 void TextureMapperLayer::setChildren(const Vector<TextureMapperLayer*>& newChildren)
 {
+#if defined(METROSURF) && ENABLE(DAMAGE_TRACKING)
+    if (m_damagePropagationEnabled && m_damageInGlobalCoordinateSpace) {
+        for (auto* child : m_children) {
+            if (!newChildren.contains(child))
+                collectDamageFromLayerAboutToBeRemoved(*child);
+        }
+    }
+#endif
     removeAllChildren();
     for (auto* child : newChildren)
         addChild(child);
@@ -1272,6 +1723,12 @@ void TextureMapperLayer::addChild(TextureMapperLayer* childLayer)
 #if ENABLE(DAMAGE_TRACKING)
 void TextureMapperLayer::collectDamageFromLayerAboutToBeRemoved(TextureMapperLayer& node)
 {
+#if defined(METROSURF)
+    if (node.m_filteredState && m_damageInGlobalCoordinateSpace) {
+        m_damageInGlobalCoordinateSpace->add(node.m_filteredState->rect);
+        node.m_filteredState = nullptr;
+    }
+#endif
     if (node.m_previousLayerRectInGlobalCoordinateSpace) {
         ASSERT(m_damageInGlobalCoordinateSpace);
         m_damageInGlobalCoordinateSpace->add(*node.m_previousLayerRectInGlobalCoordinateSpace);
@@ -1404,6 +1861,32 @@ void TextureMapperLayer::setContentsRectClipsDescendants(bool clips)
 {
     m_state.contentsRectClipsDescendants = clips;
 }
+
+#if defined(METROSURF)
+void TextureMapperLayer::growViewClips(const FloatSize& viewSize, float newHeight, unsigned depth)
+{
+    auto isClose = [](float a, float b) { return std::abs(a - b) <= 1; };
+    auto size = m_state.size;
+    if (m_state.masksToBounds && !m_backingStore && !m_contentsLayer && isClose(size.width(), viewSize.width()) && isClose(size.height(), viewSize.height()))
+        setSize({ size.width(), newHeight });
+    if (depth >= 8)
+        return;
+    for (auto* child : m_children)
+        child->growViewClips(viewSize, newHeight, depth + 1);
+}
+
+void TextureMapperLayer::setViewTransform(const std::optional<TransformationMatrix>& transform)
+{
+    m_viewTransform = transform ? makeUnique<TransformationMatrix>(*transform) : nullptr;
+}
+
+void TextureMapperLayer::setContentsTransform(const std::optional<TransformationMatrix>& transform)
+{
+    if (transform ? !m_contentsTransform || *m_contentsTransform != *transform : !!m_contentsTransform)
+        contentsChanged();
+    m_contentsTransform = transform ? makeUnique<TransformationMatrix>(*transform) : nullptr;
+}
+#endif
 
 void TextureMapperLayer::setMasksToBounds(bool masksToBounds)
 {
@@ -1562,7 +2045,17 @@ bool TextureMapperLayer::syncAnimations(MonotonicTime time)
     }
 #endif
     m_currentOpacity = applicationResults.opacity.value_or(m_state.opacity);
+#if defined(METROSURF)
+    auto filters = applicationResults.filters.value_or(m_state.filters);
+    if (m_currentFilters != filters) {
+        m_currentFilters = WTF::move(filters);
+        contentsChanged();
+        if (m_currentFilters.isEmpty())
+            m_blurredPicture = nullptr;
+    }
+#else
     m_currentFilters = applicationResults.filters.value_or(m_state.filters);
+#endif
 
 #if USE(COORDINATED_GRAPHICS)
     // Calculate localTransform 50ms in the future.

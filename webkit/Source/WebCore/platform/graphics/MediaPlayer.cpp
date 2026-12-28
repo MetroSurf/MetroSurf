@@ -320,8 +320,8 @@ bool RemoteMediaPlayerSupport::registerRemoteEngineIfAvailable(MediaEngineRegist
     return true;
 }
 
-#if defined(WP81)
-MediaEngineRegister* g_wp81RegisterMediaEngines;
+#if defined(METROSURF)
+MediaEngineRegister* g_registerMediaEngines;
 #endif
 
 static void buildMediaEnginesVector() WTF_REQUIRES_LOCK(mediaEngineVectorLock)
@@ -360,9 +360,9 @@ static void buildMediaEnginesVector() WTF_REQUIRES_LOCK(mediaEngineVectorLock)
     MediaPlayerPrivateHolePunch::registerMediaEngine(addMediaEngine);
 #endif
 
-#if defined(WP81)
-    if (g_wp81RegisterMediaEngines)
-        g_wp81RegisterMediaEngines(addMediaEngine);
+#if defined(METROSURF)
+    if (g_registerMediaEngines)
+        g_registerMediaEngines(addMediaEngine);
 #endif
 
 #if ENABLE(WIRELESS_PLAYBACK_MEDIA_PLAYER)

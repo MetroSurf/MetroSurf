@@ -38,7 +38,7 @@ namespace WTF {
 
 size_t memoryFootprint()
 {
-#if defined(WP81)
+#if defined(METROSURF)
     PROCESS_MEMORY_COUNTERS_EX counters { };
     counters.cb = sizeof(counters);
     if (!K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters)))

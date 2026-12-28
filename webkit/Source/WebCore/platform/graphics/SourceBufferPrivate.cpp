@@ -583,7 +583,7 @@ void SourceBufferPrivate::removeCodedFramesInternal(const MediaTime& start, cons
     flushTracksThatNeedReenqueueing();
     reenqueueMediaIfNeeded(currentTime);
 
-#if defined(WP81)
+#if defined(METROSURF)
     didRemoveCodedFrames(start, end);
 #endif
 

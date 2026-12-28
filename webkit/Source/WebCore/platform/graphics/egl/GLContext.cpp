@@ -168,7 +168,7 @@ std::unique_ptr<GLContext> GLContext::createWindowContext(GLDisplay& display, Ta
         // EGLNativeWindowType changes depending on the EGL implementation, reinterpret_cast
         // would work for pointers, and static_cast for numeric types only; so use a plain
         // C cast expression which works in all possible cases.
-#if defined(WP81)
+#if defined(METROSURF)
         static const EGLint surfaceAttributes[] = { EGL_POST_SUB_BUFFER_SUPPORTED_NV, EGL_TRUE, EGL_NONE };
         surface = eglCreateWindowSurface(eglDisplay, config, (EGLNativeWindowType) window, surfaceAttributes);
         if (surface == EGL_NO_SURFACE)

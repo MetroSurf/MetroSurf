@@ -28,6 +28,7 @@
 #include "config.h"
 #include "ScrollingTreeCoordinated.h"
 
+#include "PhoneGraphics.h"
 #if ENABLE(ASYNC_SCROLLING) && USE(COORDINATED_GRAPHICS)
 #include "AsyncScrollingCoordinator.h"
 #include "CoordinatedPlatformLayer.h"
@@ -42,6 +43,7 @@
 #include <ranges>
 
 namespace WebCore {
+
 
 Ref<ScrollingTreeCoordinated> ScrollingTreeCoordinated::create(AsyncScrollingCoordinator& scrollingCoordinator)
 {
@@ -93,6 +95,50 @@ void ScrollingTreeCoordinated::applyLayerPositionsInternal()
         rootContentsLayer->requestComposition(CompositionReason::AsyncScrolling);
     }
 }
+
+#if defined(METROSURF)
+RefPtr<ScrollingTreeScrollingNode> ScrollingTreeCoordinated::scrollableNodeAt(FloatPoint position, bool horizontally)
+{
+    Locker locker { m_treeLock };
+    RefPtr root = rootNode();
+    if (!root)
+        return nullptr;
+    position.move(root->viewToContentsOffset(root->currentScrollPosition()));
+    RefPtr<ScrollingTreeNode> node = scrollingNodeForPoint(position);
+    while (node) {
+        if (RefPtr scrollingNode = dynamicDowncast<ScrollingTreeScrollingNode>(*node)) {
+            auto [minimum, maximum] = scrollingNode->scrollRange();
+            if ((horizontally ? maximum.x() - minimum.x() : maximum.y() - minimum.y()) > 1)
+                return scrollingNode;
+        } else if (RefPtr proxy = dynamicDowncast<ScrollingTreeOverflowScrollProxyNode>(*node)) {
+            if (RefPtr scrollingNode = nodeForID(proxy->overflowScrollingNodeID())) {
+                node = WTF::move(scrollingNode);
+                continue;
+            }
+        }
+        node = node->parent();
+    }
+    return nullptr;
+}
+
+Vector<RefPtr<CoordinatedPlatformLayer>> ScrollingTreeCoordinated::layersOf(const ScrollingTreeScrollingNode& node)
+{
+    Locker locker { m_treeLock };
+    Vector<RefPtr<CoordinatedPlatformLayer>> layers;
+    if (RefPtr layer = static_cast<CoordinatedPlatformLayer*>(node.scrollContainerLayer()))
+        layers.append(WTF::move(layer));
+    auto related = overflowRelatedNodes().find(node.scrollingNodeID());
+    if (related == overflowRelatedNodes().end())
+        return layers;
+    for (auto nodeID : related->value) {
+        if (RefPtr proxy = dynamicDowncast<ScrollingTreeOverflowScrollProxyNode>(nodeForID(nodeID))) {
+            if (RefPtr layer = static_cast<CoordinatedPlatformLayer*>(proxy->layer()))
+                layers.append(WTF::move(layer));
+        }
+    }
+    return layers;
+}
+#endif
 
 void ScrollingTreeCoordinated::didCompleteRenderingUpdate()
 {

@@ -33,7 +33,8 @@
 #include "Timer.h"
 #include <wtf/MonotonicTime.h>
 
-#if USE(CURL) && defined(WP81)
+#if USE(CURL) && defined(METROSURF)
+#include "CurlDiskCache.h"
 #include "CurlRequest.h"
 #include "CurlResourceHandleDelegate.h"
 #endif
@@ -103,11 +104,15 @@ public:
     // It is almost identical to m_currentWebChallenge.nsURLAuthenticationChallenge(), but has a different sender.
     WeakObjCPtr<NSURLAuthenticationChallenge> m_currentMacChallenge;
 #endif
-#if USE(CURL) && defined(WP81)
+#if USE(CURL) && defined(METROSURF)
     RefPtr<CurlResourceHandleDelegate> m_delegate;
     RefPtr<CurlRequest> m_curlRequest;
     bool m_curlRequestResumed { false };
     bool m_cancelled { false };
+    String m_diskCacheKey;
+    std::unique_ptr<DiskCache::Entry> m_entryToValidate;
+    std::unique_ptr<DiskCache::Entry> m_entryToStore;
+    SharedBufferBuilder m_bodyToStore;
 #endif
     Box<NetworkLoadMetrics> m_networkLoadMetrics;
     MonotonicTime m_startTime;

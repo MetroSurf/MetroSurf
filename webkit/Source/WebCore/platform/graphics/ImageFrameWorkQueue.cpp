@@ -28,7 +28,7 @@
 
 #include "BitmapImageSource.h"
 #include "ImageDecoder.h"
-#if defined(WP81)
+#if defined(METROSURF)
 #include <array>
 #include <wtf/NeverDestroyed.h>
 #endif
@@ -121,8 +121,8 @@ void ImageFrameWorkQueue::start()
     });
 }
 
-#if defined(WP81)
-static WorkQueue& wp81SharedDecodingQueue(const void* image)
+#if defined(METROSURF)
+static WorkQueue& sharedDecodingQueue(const void* image)
 {
     static NeverDestroyed<std::array<Ref<WorkQueue>, 2>> queues(std::array<Ref<WorkQueue>, 2> {
         WorkQueue::create("org.webkit.ImageDecoder"_s, WorkQueue::QOS::Default),
@@ -141,31 +141,33 @@ void ImageFrameWorkQueue::dispatch(const Request& request)
     if (!decoder)
         return;
     if (!m_workQueue)
-        m_workQueue = Ref { wp81SharedDecodingQueue(this) };
+        m_workQueue = Ref { sharedDecodingQueue(this) };
 
-    unsigned generation = m_wp81Generation.load();
+    unsigned generation = m_phoneGeneration.load();
     protect(m_workQueue)->dispatch([protectedThis = Ref { *this }, protectedSource = m_source.get(), protectedDecoder = decoder.releaseNonNull(), request = Request { request }, generation] () mutable {
         RefPtr<NativeImage> nativeImage;
-        bool stale = protectedThis->m_wp81Generation.load() != generation;
+        bool isComplete = false;
+        bool stale = protectedThis->m_phoneGeneration.load() != generation;
         if (!stale) {
             TraceScope tracingScope(AsyncImageDecodeStart, AsyncImageDecodeEnd);
             DecodingDestination decodingDestination = request.options.decodingDestination();
             if (auto result = protectedDecoder->createNativeImageAtIndex(request.index, request.subsamplingLevel, request.options)) {
                 nativeImage = WTF::move(std::get<Ref<NativeImage>>(*result));
                 decodingDestination = std::get<DecodingDestination>(*result);
+                isComplete = protectedDecoder->frameIsCompleteAtIndex(request.index);
             }
             request.options = { request.options.decodingMode(), decodingDestination, request.options.sizeForDrawing() };
         }
 
-        callOnMainThread([protectedThis = WTF::move(protectedThis), protectedSource = WTF::move(protectedSource), request, generation, stale, nativeImage = WTF::move(nativeImage)] () mutable {
-            if (stale || generation != protectedThis->m_wp81Generation.load() || protectedSource.ptr() != protectedThis->m_source.get().ptr())
+        callOnMainThread([protectedThis = WTF::move(protectedThis), protectedSource = WTF::move(protectedSource), request, generation, stale, isComplete, nativeImage = WTF::move(nativeImage)] () mutable {
+            if (stale || generation != protectedThis->m_phoneGeneration.load() || protectedSource.ptr() != protectedThis->m_source.get().ptr())
                 return;
 
             if (protectedThis->decodeQueue().isEmpty() || !request.isCompatibleWith(protectedThis->decodeQueue().first()))
                 return;
 
             protectedThis->decodeQueue().removeFirst();
-            protectedSource->imageFrameDecodeAtIndexHasFinished(request.index, request.subsamplingLevel, request.animatingState, request.options, WTF::move(nativeImage));
+            protectedSource->imageFrameDecodeAtIndexHasFinished(request.index, request.subsamplingLevel, request.animatingState, request.options, WTF::move(nativeImage), isComplete);
         });
     });
 }
@@ -192,8 +194,8 @@ void ImageFrameWorkQueue::stop()
         source->destroyNativeImageAtIndex(request.index);
     }
 
-#if defined(WP81)
-    m_wp81Generation++;
+#if defined(METROSURF)
+    m_phoneGeneration++;
 #endif
 
     if (m_requestQueue) {

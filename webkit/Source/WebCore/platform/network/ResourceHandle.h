@@ -206,7 +206,7 @@ private:
 #endif
 
     friend class ResourceHandleInternal;
-#if USE(CURL) && defined(WP81)
+#if USE(CURL) && defined(METROSURF)
     friend class CurlResourceHandleDelegate;
     void startCurlRequest(ResourceRequest&&);
 #endif

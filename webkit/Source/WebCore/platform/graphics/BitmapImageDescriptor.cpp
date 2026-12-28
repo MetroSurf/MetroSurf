@@ -238,6 +238,14 @@ SubsamplingLevel BitmapImageDescriptor::maximumSubsamplingLevel() const
     if (!isSizeAvailable())
         return SubsamplingLevel::Default;
 
+#if defined(METROSURF)
+    auto extension = decoder->filenameExtension();
+    auto area = m_source->frameSizeAtIndex(0, SubsamplingLevel::Default).unclampedArea();
+    m_maximumSubsamplingLevel = ((extension == "jpg"_s || extension == "webp"_s) && area >= 256 * 256) || (extension == "png"_s && area >= 1024 * 1024)
+        ? SubsamplingLevel::Last : SubsamplingLevel::Default;
+    m_cachedFlags.add(CachedFlag::MaximumSubsamplingLevel);
+    return m_maximumSubsamplingLevel;
+#else
     // FIXME: this value was chosen to be appropriate for Apple ports since the image
     // subsampling is only enabled by default on Apple ports. Choose a different value
     // if image subsampling is enabled on other platform.
@@ -253,24 +261,53 @@ SubsamplingLevel BitmapImageDescriptor::maximumSubsamplingLevel() const
     m_maximumSubsamplingLevel = level;
     m_cachedFlags.add(CachedFlag::MaximumSubsamplingLevel);
     return m_maximumSubsamplingLevel;
+#endif
 }
 
 SubsamplingLevel BitmapImageDescriptor::subsamplingLevelForScaleFactor(GraphicsContext& context, const FloatSize& scaleFactor, AllowImageSubsampling allowImageSubsampling) const
 {
-#if USE(CG)
+#if USE(CG) || defined(METROSURF)
     if (allowImageSubsampling == AllowImageSubsampling::No)
         return SubsamplingLevel::Default;
 
+#if USE(CG)
     // Never use subsampled images for drawing into PDF contexts.
     if (context.hasPlatformContext() && CGContextGetType(context.platformContext()) == kCGContextTypePDF)
         return SubsamplingLevel::Default;
+#else
+    UNUSED_PARAM(context);
+    return subsamplingLevelForScaleFactor(scaleFactor);
+}
 
+SubsamplingLevel BitmapImageDescriptor::subsamplingLevelForScaleFactor(const FloatSize& scaleFactor) const
+{
+#endif
+
+#if USE(CG) || defined(METROSURF)
     float scale = std::min(float(1), std::max(scaleFactor.width(), scaleFactor.height()));
     if (!(scale > 0 && scale <= 1))
         return SubsamplingLevel::Default;
 
+#if defined(METROSURF)
+    if (maximumSubsamplingLevel() == SubsamplingLevel::Default)
+        return SubsamplingLevel::Default;
+
+    auto decoder = m_source->decoderIfExists();
+    if (decoder && (decoder->filenameExtension() == "jpg"_s || decoder->filenameExtension() == "png"_s))
+        return static_cast<SubsamplingLevel>(8 - static_cast<int>(std::ceil(scale * 8)));
+
+    if (scale <= 0.125f)
+        return SubsamplingLevel::Level3;
+    if (scale <= 0.25f)
+        return SubsamplingLevel::Level2;
+    if (scale <= 0.5f)
+        return SubsamplingLevel::Level1;
+    return SubsamplingLevel::Default;
+#else
     int result = std::ceil(std::log2(1 / scale));
     return static_cast<SubsamplingLevel>(std::min(result, static_cast<int>(maximumSubsamplingLevel())));
+#endif
+#endif
 #else
     UNUSED_PARAM(context);
     UNUSED_PARAM(scaleFactor);

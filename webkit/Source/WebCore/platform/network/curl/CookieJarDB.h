@@ -70,6 +70,8 @@ public:
     bool deleteCookiesForHostname(const String& hostname, IncludeHttpOnlyCookies);
     bool deleteAllCookies();
 
+    static void releaseMemory();
+
     WEBCORE_EXPORT CookieJarDB(const String& databasePath);
     WEBCORE_EXPORT ~CookieJarDB();
 
@@ -101,13 +103,19 @@ private:
     bool executeSQLStatement(std::unique_ptr<SQLiteStatement>&&);
 
     bool deleteCookieInternal(const String& name, const String& domain, const String& path);
+    bool hidesSecureCookie(const Cookie&);
     bool hasHttpOnlyCookie(const String& name, const String& domain, const String& path);
     bool canAcceptCookie(const Cookie&, const URL& firstParty, const URL&, CookieJarDB::Source);
     bool checkCookieAcceptPolicy(const URL& firstParty, const URL&);
     bool hasCookies(const URL&);
 
+    class SiteCookies;
+    RefPtr<SiteCookies> cookiesOfSite(const String& host, const URL&);
+    void forgetSitesWith(const String& domain);
+
     SQLiteDatabase m_database;
     HashMap<String, std::unique_ptr<SQLiteStatement>> m_statements;
+    Vector<Ref<SiteCookies>> m_sites;
 };
 
 } // namespace WebCore

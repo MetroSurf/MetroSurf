@@ -49,6 +49,9 @@ public:
     static void syncLocalStorage();
     static void flushLocalStorage();
 
+    using SessionStorage = HashMap<WebCore::SecurityOriginData, RefPtr<WebCore::StorageNamespace>>;
+    SessionStorage exchangeSessionStorage(WebCore::Page&, SessionStorage&&);
+
 private:
     explicit WebStorageNamespaceProvider(const String& localStorageDatabasePath);
 

@@ -63,7 +63,7 @@ endfunction()
 # Use AT&T syntax for inline asm
 MSVC_ADD_COMPILE_OPTIONS(/clang:-masm=att)
 
-if (WP81)
+if (METROSURF)
     MSVC_ADD_COMPILE_OPTIONS(/GS)
     add_link_options(/OPT:NOICF /OPT:REF)
 else ()
@@ -128,7 +128,7 @@ else ()
     set(CLANG_BUILTINS_ARCH "x86_64")
 endif ()
 
-if (NOT WP81)
+if (NOT METROSURF)
 find_library(CLANG_BUILTINS_LIBRARY clang_rt.builtins-${CLANG_BUILTINS_ARCH}
     PATHS ${CLANG_CL_DIR} ${CMAKE_SOURCE_DIR}/WebKitLibraries/windows
     REQUIRED NO_DEFAULT_PATH)

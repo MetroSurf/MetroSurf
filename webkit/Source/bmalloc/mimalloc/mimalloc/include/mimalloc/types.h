@@ -379,6 +379,10 @@ typedef struct mi_page_s {
   struct mi_page_s*         prev;              // previous page owned by the theap with the same `block_size`
   size_t                    slice_committed;   // committed size relative to the first arena slice of the page data (or 0 if the page is fully committed already)
   mi_memid_t                memid;             // const: provenance of the page memory
+  #if defined(METROSURF)
+  uint64_t                  holes;
+  uint16_t                  hole_blocks;
+  #endif
 } mi_page_t;
 
 
@@ -388,7 +392,7 @@ typedef struct mi_page_s {
 
 #define MI_PAGE_ALIGN                     MI_ARENA_SLICE_ALIGN      // pages must be aligned on this for the page map.
 #define MI_PAGE_MIN_START_BLOCK_ALIGN     MI_MAX_ALIGN_SIZE         // minimal block alignment for the first block in a page (16b)
-#if defined(WP81)
+#if defined(METROSURF)
 #define MI_PAGE_MAX_START_BLOCK_ALIGN2    (16*MI_KiB)
 #else
 #define MI_PAGE_MAX_START_BLOCK_ALIGN2    (4*MI_KiB)                // maximal block alignment for "power of 2"-sized blocks (such that we guarantee natural alignment)

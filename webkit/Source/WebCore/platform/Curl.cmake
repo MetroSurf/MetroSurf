@@ -28,8 +28,18 @@ list(APPEND WebCore_SOURCES
     platform/network/curl/ResourceResponseCurl.cpp
 )
 
-if (WP81)
-    list(APPEND WebCore_SOURCES platform/network/curl/ResourceHandleCurl.cpp)
+if (METROSURF)
+    set(METROSURF_PORT_DIR ${METROSURF_ROOT}/src/webkit-open/Port)
+    list(APPEND WebCore_SOURCES 
+        ${METROSURF_PORT_DIR}/CanvasQueue.cpp
+        ${METROSURF_PORT_DIR}/CurlDiskCache.cpp
+        ${METROSURF_PORT_DIR}/LayoutRepaintDeferral.cpp
+        ${METROSURF_PORT_DIR}/PercentageHeightBasis.cpp
+        ${METROSURF_PORT_DIR}/ProgramWarmUp.cpp
+        ${METROSURF_PORT_DIR}/ResourceHandleCurl.cpp
+        ${METROSURF_PORT_DIR}/ScriptCompiler.cpp
+        ${METROSURF_PORT_DIR}/SkiaFilter.cpp
+        ${METROSURF_PORT_DIR}/TileContent.cpp)
 endif ()
 
 list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS

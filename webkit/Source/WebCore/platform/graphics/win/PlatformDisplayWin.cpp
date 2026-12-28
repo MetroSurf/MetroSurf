@@ -34,7 +34,7 @@ namespace WebCore {
 
 std::unique_ptr<PlatformDisplayWin> PlatformDisplayWin::create()
 {
-#if defined(WP81)
+#if defined(METROSURF)
     const EGLint attributeSets[][7] = {
         { EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
             EGL_PLATFORM_ANGLE_MAX_VERSION_MAJOR_ANGLE, 9, EGL_PLATFORM_ANGLE_MAX_VERSION_MINOR_ANGLE, 3, EGL_NONE },

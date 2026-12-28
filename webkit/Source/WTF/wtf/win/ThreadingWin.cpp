@@ -161,8 +161,29 @@ static unsigned __stdcall wtfThreadEntryPoint(void* data)
     return 0;
 }
 
-bool Thread::establishHandle(NewThreadContext& data, StackAllocationSpecification stackSpec, QOS, SchedulingPolicy)
+#if defined(METROSURF)
+static int priorityForQOS(Thread::QOS qos)
 {
+    switch (qos) {
+    case Thread::QOS::UserInteractive:
+        return THREAD_PRIORITY_ABOVE_NORMAL;
+    case Thread::QOS::UserInitiated:
+    case Thread::QOS::Default:
+        return THREAD_PRIORITY_NORMAL;
+    case Thread::QOS::Utility:
+        return THREAD_PRIORITY_BELOW_NORMAL;
+    case Thread::QOS::Background:
+        return THREAD_PRIORITY_LOWEST;
+    }
+    return THREAD_PRIORITY_NORMAL;
+}
+#endif
+
+bool Thread::establishHandle(NewThreadContext& data, StackAllocationSpecification stackSpec, QOS qos, SchedulingPolicy)
+{
+#if !defined(METROSURF)
+    UNUSED_PARAM(qos);
+#endif
     RELEASE_ASSERT(stackSpec.kind() != StackAllocationSpecification::Kind::SizeAndLocation && "Custom stacks not supported on windows");
     unsigned threadIdentifier = 0;
     size_t stackSize = 0;
@@ -175,8 +196,18 @@ bool Thread::establishHandle(NewThreadContext& data, StackAllocationSpecificatio
         return false;
     }
     establishPlatformSpecificHandle(threadHandle, threadIdentifier);
+#if defined(METROSURF)
+    SetThreadPriority(threadHandle, std::max(priorityForQOS(qos), GetThreadPriority(GetCurrentThread())));
+#endif
     return true;
 }
+
+#if defined(METROSURF)
+void didInitializeThread(HANDLE thread, Thread::QOS qos)
+{
+    SetThreadPriority(thread, priorityForQOS(qos));
+}
+#endif
 
 void Thread::changePriority(int delta)
 {

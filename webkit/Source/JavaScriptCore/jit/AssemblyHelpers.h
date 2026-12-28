@@ -89,8 +89,14 @@ public:
     {
         static_assert(!PayloadOffset && TagOffset == 4, "Assumes little-endian system");
 
+        bool needsFence = Options::useConcurrentJIT();
+        if constexpr (!std::is_pointer_v<std::remove_reference_t<Dst>>) {
+            if (dst.base == GPRInfo::callFrameRegister || dst.base == stackPointerRegister)
+                needsFence = false;
+        }
+
         auto const finish = [&](auto&& tagDst) {
-            if (Options::useConcurrentJIT()) {
+            if (needsFence) {
                 store32(TrustedImm32(JSValue::InvalidTag), tagDst);
                 storeFence();
                 store32(payload, dst);
@@ -107,6 +113,12 @@ public:
             finish(tagAddr);
         } else
             finish(dst.withOffset(TagOffset));
+    }
+
+    void storeValueToUnpublishedCell(JSValueRegs regs, Address address)
+    {
+        store32(regs.payloadGPR(), address.withOffset(PayloadOffset));
+        store32(regs.tagGPR(), address.withOffset(TagOffset));
     }
 #endif
 
@@ -2167,8 +2179,16 @@ public:
         Jump empty = branchTest32(Zero, inlineCapacity);
         Label loop = label();
         sub32(TrustedImm32(1), inlineCapacity);
+#if USE(JSVALUE64)
         storeTrustedValue(JSValue(), BaseIndex(baseGPR, inlineCapacity, TimesEight, JSObject::offsetOfInlineStorage()));
+#else
+        store32(TrustedImm32(JSValue().payload()), BaseIndex(baseGPR, inlineCapacity, TimesEight, JSObject::offsetOfInlineStorage() + PayloadOffset));
+        store32(TrustedImm32(JSValue().tag()), BaseIndex(baseGPR, inlineCapacity, TimesEight, JSObject::offsetOfInlineStorage() + TagOffset));
+#endif
         branchTest32(NonZero, inlineCapacity).linkTo(loop, this);
+#if USE(JSVALUE32_64)
+        storeFence();
+#endif
         empty.link(this);
     }
 
@@ -2207,8 +2227,12 @@ public:
             store64(emptyValueGPR, Address(baseGPR, initialOffset + pairIndex * 2 * sizeof(EncodedJSValue)));
 #else
         UNUSED_PARAM(scratchGPR);
-        for (unsigned i = 0; i < count; ++i)
-            storeTrustedValue(JSValue(), Address(baseGPR, initialOffset + i * sizeof(EncodedJSValue)));
+        for (unsigned i = 0; i < count; ++i) {
+            ptrdiff_t offset = initialOffset + i * sizeof(EncodedJSValue);
+            store32(TrustedImm32(JSValue().payload()), Address(baseGPR, offset + PayloadOffset));
+            store32(TrustedImm32(JSValue().tag()), Address(baseGPR, offset + TagOffset));
+        }
+        storeFence();
 #endif
     }
 

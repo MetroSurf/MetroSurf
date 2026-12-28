@@ -213,7 +213,7 @@ bool PointerCaptureController::preventsCompatibilityMouseEventsForIdentifier(Poi
     return capturingData && capturingData->preventsCompatibilityMouseEvents;
 }
 
-#if ENABLE(TOUCH_EVENTS) && (PLATFORM(IOS_FAMILY) || PLATFORM(WPE) || PLATFORM(GTK) || defined(WP81))
+#if ENABLE(TOUCH_EVENTS) && (PLATFORM(IOS_FAMILY) || PLATFORM(WPE) || PLATFORM(GTK) || defined(METROSURF))
 static bool hierarchyHasCapturingEventListeners(Element* target, const AtomString& eventName)
 {
     for (RefPtr<ContainerNode> currentNode = target; currentNode; currentNode = currentNode->parentInComposedTree()) {
@@ -339,6 +339,11 @@ void PointerCaptureController::dispatchEventForTouchAtIndex(EventTarget& target,
         cancelPointer(pointerEvent->pointerId(), IntPoint(platformTouchEvent.touchLocationInRootViewAtIndex(index)), pointerEvent.ptr());
         return;
     }
+#elif defined(METROSURF)
+    if (pointerEvent->type() == eventNames().pointercancelEvent) {
+        cancelPointer(pointerEvent->pointerId(), flooredIntPoint(platformTouchEvent.touchPoints().at(index).pos()), pointerEvent.ptr());
+        return;
+    }
 #endif
 
     dispatchEvent(pointerEvent, &target);
@@ -395,6 +400,9 @@ RefPtr<PointerEvent> PointerCaptureController::pointerEventForMouseEvent(const M
 {
     // If we already have known touches then we cannot dispatch a mouse event,
     // for instance in the case of a long press to initiate a system drag.
+#if defined(METROSURF)
+    if (!isAnyClick(mouseEvent))
+#endif
     for (auto& capturingData : m_activePointerIdsToCapturingData.values()) {
         if (capturingData->pointerType == touchPointerEventType() && capturingData->state == CapturingData::State::Ready)
             return nullptr;
@@ -571,7 +579,7 @@ void PointerCaptureController::cancelPointer(PointerID pointerId, const IntPoint
     capturingData->pendingTargetOverride = nullptr;
     capturingData->state = CapturingData::State::Cancelled;
 
-#if ENABLE(TOUCH_EVENTS) && (PLATFORM(IOS_FAMILY) || PLATFORM(WPE) || PLATFORM(GTK) || defined(WP81))
+#if ENABLE(TOUCH_EVENTS) && (PLATFORM(IOS_FAMILY) || PLATFORM(WPE) || PLATFORM(GTK) || defined(METROSURF))
     capturingData->previousTarget = nullptr;
 #endif
 

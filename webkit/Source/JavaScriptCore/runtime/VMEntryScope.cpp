@@ -38,17 +38,17 @@
 
 namespace JSC {
 
-#if defined(WP81)
-JS_EXPORT_PRIVATE double g_wp81MainThreadJSSeconds = 0;
-static double s_wp81MainThreadEntryTime = 0;
+#if defined(METROSURF)
+JS_EXPORT_PRIVATE double g_mainThreadJSSeconds = 0;
+static double s_mainThreadEntryTime = 0;
 #endif
 
 void VMEntryScope::setUpSlow()
 {
     m_vm.entryScope = this;
-#if defined(WP81)
+#if defined(METROSURF)
     if (isMainThread())
-        s_wp81MainThreadEntryTime = MonotonicTime::now().secondsSinceEpoch().seconds();
+        s_mainThreadEntryTime = MonotonicTime::now().secondsSinceEpoch().seconds();
 #endif
 
     auto& thread = Thread::currentSingleton();
@@ -71,10 +71,10 @@ void VMEntryScope::tearDownSlow()
     ASSERT_WITH_MESSAGE(!m_vm.hasCheckpointOSRSideState(), "Exitting the VM but pending checkpoint side state still available");
 
     m_vm.entryScope = nullptr;
-#if defined(WP81)
-    if (isMainThread() && s_wp81MainThreadEntryTime) {
-        g_wp81MainThreadJSSeconds += MonotonicTime::now().secondsSinceEpoch().seconds() - s_wp81MainThreadEntryTime;
-        s_wp81MainThreadEntryTime = 0;
+#if defined(METROSURF)
+    if (isMainThread() && s_mainThreadEntryTime) {
+        g_mainThreadJSSeconds += MonotonicTime::now().secondsSinceEpoch().seconds() - s_mainThreadEntryTime;
+        s_mainThreadEntryTime = 0;
     }
 #endif
 

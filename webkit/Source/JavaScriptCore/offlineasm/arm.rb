@@ -303,6 +303,11 @@ def armLowerLabelReferences(list)
         | node |
         if node.is_a? Instruction
             case node.opcode
+            when "pcrtoaddr"
+                labelRef = node.operands[0]
+                raise "pcrtoaddr needs a label at #{node.codeOriginString}" unless labelRef.is_a? LabelReference
+                tmp = Tmp.new(node.codeOrigin, :gpr)
+                newList << Instruction.new(codeOrigin, "globaladdr", [LabelReference.new(node.codeOrigin, labelRef.label), node.operands[1], tmp])
             when "leai", "leap", "leaq"
                 labelRef = node.operands[0]
                 if labelRef.is_a? LabelReference
@@ -538,7 +543,16 @@ class Instruction
         when "muli", "mulp"
             emitArm("mul", operands)
         when "subi", "subp", "subis"
-            emitArmCompact("subs", "subs", operands)
+            if opcode != "subis" and operands[-1].is_a?(RegisterID) and operands[-1].armOperand == "sp"
+                if operands.size == 3 and operands[1].immediate? and operands[0].armOperand != "sp"
+                    $asm.puts "mov sp, #{operands[0].armOperand}"
+                    $asm.puts "sub sp, sp, #{operands[1].armOperand}"
+                else
+                    emitArmCompact("sub", "sub", operands)
+                end
+            else
+                emitArmCompact("subs", "subs", operands)
+            end
         when "sbci"
             emitArm("sbc", operands)
         when "negi", "negp"

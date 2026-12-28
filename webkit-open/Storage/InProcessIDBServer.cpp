@@ -26,7 +26,7 @@
 #include "config.h"
 #include "InProcessIDBServer.h"
 
-#include "WPOpenHooks.h"
+#include "EmbedderHooks.h"
 
 #include <WebCore/ClientOrigin.h>
 #include <WebCore/IDBConnectionToClient.h>

@@ -25,8 +25,10 @@
 #include "Color.h"
 #include "Damage.h"
 #include "FilterOperation.h"
+#include "GraphicsTypes.h"
 #include "IntRect.h"
 #include "IntSize.h"
+#include "Region.h"
 #include "TextureMapperGLHeaders.h"
 #include "TextureMapperGPUBuffer.h"
 #include "TransformationMatrix.h"
@@ -86,7 +88,11 @@ public:
     void drawTexturePackedYUV(GLuint texture, const std::array<GLfloat, 16>& yuvToRgbMatrix, OptionSet<TextureMapperFlags>, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity, TransferFunction, AllEdgesExposed = AllEdgesExposed::Yes);
     void drawTextureExternalOES(GLuint texture, OptionSet<TextureMapperFlags>, const FloatRect&, const TransformationMatrix& modelViewMatrix, float opacity);
     void drawTextureExternalOESYUV(GLuint texture, OptionSet<TextureMapperFlags>, const FloatRect&, const TransformationMatrix& modelViewMatrix, float opacity);
-    void drawSolidColor(const FloatRect&, const TransformationMatrix&, const Color&, bool);
+    void drawSolidColor(const FloatRect&, const TransformationMatrix&, const Color&, bool, AllEdgesExposed = AllEdgesExposed::Yes);
+#if defined(METROSURF)
+    void drawOpaqueTexture(const BitmapTexture&, const FloatRect& target, const TransformationMatrix&, float opacity, AllEdgesExposed);
+    void drawPlainTile(const FloatRect&, const TransformationMatrix&, const Color&, AllEdgesExposed);
+#endif
     void clearColor(const Color&);
 
     // makes a surface the target for the following drawTexture calls.
@@ -104,10 +110,17 @@ public:
     void setDepthRange(double zNear, double zFar);
     std::pair<double, double> depthRange() const;
     void setMaskMode(bool m) { m_isMaskMode = m; }
+#if defined(METROSURF)
+    static bool phoneCanBlend(BlendMode);
+    void phoneSetBlendMode(BlendMode mode) { m_phoneBlendMode = mode; }
+#endif
     void setWrapMode(WrapMode m) { m_wrapMode = m; }
     void setPatternTransform(const TransformationMatrix& p) { m_patternTransform = p; }
 
-    RefPtr<BitmapTexture> applyFilters(RefPtr<BitmapTexture>&, const FilterOperations&, bool defersLastPass);
+    RefPtr<BitmapTexture> applyFilters(RefPtr<BitmapTexture>&, const FilterOperations&, bool defersLastPass, float scale = 1);
+#if defined(METROSURF)
+    RefPtr<BitmapTexture> applyBlurAndColorFilters(RefPtr<BitmapTexture>&&, const FilterOperations&, FloatSize scale);
+#endif
 
 #if USE(GRAPHICS_LAYER_WC)
     WEBCORE_EXPORT void releaseUnusedTexturesNow();
@@ -119,7 +132,7 @@ public:
     void setDamage(const std::optional<Damage>& damage) { m_damage = damage; }
     const std::optional<Damage>& damage() const LIFETIME_BOUND { return m_damage; }
 #endif
-#if defined(WP81)
+#if defined(METROSURF)
     std::optional<FloatRect> windowCullRect() const;
     static bool isOutside(const std::optional<FloatRect>& cullRect, const TransformationMatrix&, const FloatRect&);
 #endif
@@ -130,9 +143,9 @@ private:
 
     enum class Direction { X, Y };
 
-    RefPtr<BitmapTexture> applyFilter(RefPtr<BitmapTexture>&, const Ref<const FilterOperation>&, bool defersLastPass);
-    RefPtr<BitmapTexture> applyBlurFilter(RefPtr<BitmapTexture>&, const BlurFilterOperation&);
-    RefPtr<BitmapTexture> applyDropShadowFilter(RefPtr<BitmapTexture>&, const DropShadowFilterOperation&);
+    RefPtr<BitmapTexture> applyFilter(RefPtr<BitmapTexture>&, const Ref<const FilterOperation>&, bool defersLastPass, float scale);
+    RefPtr<BitmapTexture> applyBlurFilter(RefPtr<BitmapTexture>&, const BlurFilterOperation&, float scale);
+    RefPtr<BitmapTexture> applyDropShadowFilter(RefPtr<BitmapTexture>&, const DropShadowFilterOperation&, float scale);
     RefPtr<BitmapTexture> applySinglePassFilter(RefPtr<BitmapTexture>&, const Ref<const FilterOperation>&, bool shouldDefer);
 
     void drawTextureCopy(const BitmapTexture& sourceTexture, const FloatRect& sourceRect, const FloatRect& targetRect);
@@ -147,11 +160,32 @@ private:
     bool beginRoundedRectClip(const TransformationMatrix&, const FloatRoundedRect&);
     void bindDefaultSurface();
     ClipStack& clipStack();
+#if defined(METROSURF)
+    bool touchesRoundedCorners(const FloatRect&, const TransformationMatrix&);
+    IntRect areaBetweenRoundedCorners(const FloatRect&, const TransformationMatrix&);
+    struct PlainArea {
+        Region pixels;
+        Color color;
+    };
+    enum class PhoneQuad : uint8_t { Other, Blends, Covers };
+    bool hasExactPixels(const FloatRect&, const TransformationMatrix&);
+    std::optional<Color> preparePlainAreas(PhoneQuad, const FloatRect&, const TransformationMatrix&);
+    void drawPlainPixels(const Region&);
+    void drawAllPlainAreas();
+    bool drawInPieces(const FloatRect&, const TransformationMatrix&, NOESCAPE const Function<void()>&);
+#endif
     TextureMapperGLData& data() const { return *m_data; }
 
     void updateProjectionMatrix();
 
     bool m_isMaskMode { false };
+#if defined(METROSURF)
+    BlendMode m_phoneBlendMode { BlendMode::Normal };
+#endif
+#if defined(METROSURF)
+    bool m_drawsPiece { false };
+    Vector<PlainArea> m_plainAreas;
+#endif
     TransformationMatrix m_patternTransform;
     WrapMode m_wrapMode { WrapMode::Stretch };
     std::optional<FloatSize> m_uvClampMax;

@@ -26,7 +26,7 @@
 #include "config.h"
 #include "WebDatabaseProvider.h"
 
-#include "WPOpenHooks.h"
+#include "EmbedderHooks.h"
 
 #include <pal/SessionID.h>
 

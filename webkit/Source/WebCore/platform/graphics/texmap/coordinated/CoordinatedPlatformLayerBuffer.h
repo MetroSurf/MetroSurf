@@ -51,7 +51,7 @@ public:
         Video,
         DMABuf,
         NativeImage,
-#if defined(WP81)
+#if defined(METROSURF)
         D3DShared,
 #endif
 #if USE(SKIA)

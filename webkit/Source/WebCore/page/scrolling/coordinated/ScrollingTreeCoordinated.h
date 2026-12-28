@@ -37,11 +37,18 @@
 
 namespace WebCore {
 
+class CoordinatedPlatformLayer;
+
 class ScrollingTreeCoordinated final : public ThreadedScrollingTree {
 public:
     static Ref<ScrollingTreeCoordinated> create(AsyncScrollingCoordinator&);
 
     void didCompletePlatformRenderingUpdate();
+
+#if defined(METROSURF)
+    WEBCORE_EXPORT RefPtr<ScrollingTreeScrollingNode> scrollableNodeAt(FloatPoint, bool horizontally);
+    WEBCORE_EXPORT Vector<RefPtr<CoordinatedPlatformLayer>> layersOf(const ScrollingTreeScrollingNode&);
+#endif
 
 #if ENABLE(TOUCH_EVENT_REGIONS) && ENABLE(TOUCH_ACTION_REGIONS)
     struct TouchRegionInfo {

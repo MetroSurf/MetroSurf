@@ -22,6 +22,7 @@
 #include "config.h"
 #include "BitmapTexture.h"
 
+#include "PhoneGraphics.h"
 #if USE(TEXTURE_MAPPER)
 
 #include "GLContext.h"
@@ -34,6 +35,8 @@
 #include "TextureMapperFlags.h"
 #include "TextureMapperShaderProgram.h"
 #include <wtf/HashMap.h>
+#include <wtf/Lock.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/RefCounted.h>
 #include <wtf/RefPtr.h>
 
@@ -72,6 +75,21 @@ static const GLenum s_pixelDataType = GL_UNSIGNED_BYTE;
 
 namespace WebCore {
 
+
+#if defined(METROSURF)
+WEBCORE_EXPORT std::atomic<unsigned> g_gpuOutOfMemoryCount;
+
+static void checkAllocation(const char* what, const IntSize& size)
+{
+    GLenum error = glGetError();
+    if (error == GL_NO_ERROR)
+        return;
+    if (error == GL_OUT_OF_MEMORY)
+        g_gpuOutOfMemoryCount++;
+    UNUSED_PARAM(what);
+    UNUSED_PARAM(size);
+}
+#endif
 
 void BitmapTexture::determineRenderTargetAndBinding()
 {
@@ -150,6 +168,9 @@ void BitmapTexture::createTexture()
 {
     ASSERT(!m_id);
     glGenTextures(1, &m_id);
+#if defined(METROSURF)
+    m_phoneOwner = GLContext::current();
+#endif
     glBindTexture(m_renderTarget, m_id);
 
     GLenum filter = m_flags.contains(Flags::NearestFiltering) ? GL_NEAREST : GL_LINEAR;
@@ -164,7 +185,13 @@ void BitmapTexture::allocateTexture()
     createTexture();
     // EXT_texture_format_BGRA8888 mandates internalFormat == format.
     // https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_format_BGRA8888.txt
+#if defined(METROSURF)
+    checkAllocation("earlier GL call, before texture", m_size);
+#endif
     glTexImage2D(m_renderTarget, 0, textureFormat(), m_size.width(), m_size.height(), 0, textureFormat(), s_pixelDataType, nullptr);
+#if defined(METROSURF)
+    checkAllocation("texture", m_size);
+#endif
 }
 
 size_t BitmapTexture::sizeInBytes() const
@@ -230,6 +257,9 @@ void BitmapTexture::swapTexture(BitmapTexture& other)
 #endif
     std::swap(m_flags, other.m_flags);
     std::swap(m_id, other.m_id);
+#if defined(METROSURF)
+    std::swap(m_phoneOwner, other.m_phoneOwner);
+#endif
 
     determineRenderTargetAndBinding();
     other.determineRenderTargetAndBinding();
@@ -300,7 +330,13 @@ void BitmapTexture::reset(const IntSize& size, OptionSet<Flags> flags)
 #endif
 
     glBindTexture(m_renderTarget, m_id);
+#if defined(METROSURF)
+    checkAllocation("earlier GL call, before texture", m_size);
+#endif
     glTexImage2D(m_renderTarget, 0, textureFormat(), m_size.width(), m_size.height(), 0, textureFormat(), s_pixelDataType, nullptr);
+#if defined(METROSURF)
+    checkAllocation("texture resize", m_size);
+#endif
     glBindTexture(m_renderTarget, boundTexture);
 }
 
@@ -370,6 +406,9 @@ void BitmapTexture::updateContents(const void* srcData, const IntRect& targetRec
     }
 
     glTexSubImage2D(m_renderTarget, 0, targetRect.x(), targetRect.y(), targetRect.width(), targetRect.height(), textureFormat(), s_pixelDataType, data);
+#if defined(METROSURF)
+    checkAllocation("upload", targetRect.size());
+#endif
 
     if (supportsUnpackSubimage) {
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
@@ -450,6 +489,9 @@ void BitmapTexture::initializeStencil()
     glGenRenderbuffers(1, &m_stencilBufferObject);
     glBindRenderbuffer(GL_RENDERBUFFER, m_stencilBufferObject);
     glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, m_size.width(), m_size.height());
+#if defined(METROSURF)
+    checkAllocation("stencil buffer", m_size);
+#endif
     glBindRenderbuffer(GL_RENDERBUFFER, 0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_stencilBufferObject);
     glClearStencil(0);
@@ -464,6 +506,9 @@ void BitmapTexture::initializeDepthBuffer()
     glGenRenderbuffers(1, &m_depthBufferObject);
     glBindRenderbuffer(GL_RENDERBUFFER, m_depthBufferObject);
     glRenderbufferStorage(GL_RENDERBUFFER, depthBufferFormat(), m_size.width(), m_size.height());
+#if defined(METROSURF)
+    checkAllocation("depth buffer", m_size);
+#endif
     glBindRenderbuffer(GL_RENDERBUFFER, 0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, m_depthBufferObject);
 }
@@ -508,8 +553,61 @@ void BitmapTexture::bindAsSurface()
     m_clipStack.apply();
 }
 
+#if defined(METROSURF)
+struct PendingGLObjects {
+    Vector<GLuint> textures;
+    Vector<GLuint> framebuffers;
+    Vector<GLuint> renderbuffers;
+};
+static Lock s_pendingGLObjectsLock;
+static HashMap<GLContext*, PendingGLObjects>& pendingGLObjects() WTF_REQUIRES_LOCK(s_pendingGLObjectsLock)
+{
+    static NeverDestroyed<HashMap<GLContext*, PendingGLObjects>> objects;
+    return objects;
+}
+
+WEBCORE_EXPORT void deletePendingGLObjects()
+{
+    auto* context = GLContext::current();
+    if (!context)
+        return;
+    PendingGLObjects objects;
+    {
+        Locker locker { s_pendingGLObjectsLock };
+        objects = pendingGLObjects().take(context);
+    }
+    if (!objects.textures.isEmpty())
+        glDeleteTextures(objects.textures.size(), objects.textures.span().data());
+    if (!objects.framebuffers.isEmpty())
+        glDeleteFramebuffers(objects.framebuffers.size(), objects.framebuffers.span().data());
+    if (!objects.renderbuffers.isEmpty())
+        glDeleteRenderbuffers(objects.renderbuffers.size(), objects.renderbuffers.span().data());
+}
+
+WEBCORE_EXPORT void forgetPendingGLObjects(GLContext* context)
+{
+    Locker locker { s_pendingGLObjectsLock };
+    pendingGLObjects().remove(context);
+}
+#endif
+
 BitmapTexture::~BitmapTexture()
 {
+#if defined(METROSURF)
+    if (m_phoneOwner && GLContext::current() != m_phoneOwner) {
+        Locker locker { s_pendingGLObjectsLock };
+        auto& objects = pendingGLObjects().add(m_phoneOwner, PendingGLObjects { }).iterator->value;
+        if (m_id)
+            objects.textures.append(m_id);
+        if (m_fbo)
+            objects.framebuffers.append(m_fbo);
+        if (m_depthBufferObject)
+            objects.renderbuffers.append(m_depthBufferObject);
+        if (m_stencilBufferObject && m_stencilBufferObject != m_depthBufferObject)
+            objects.renderbuffers.append(m_stencilBufferObject);
+        return;
+    }
+#endif
     glDeleteTextures(1, &m_id);
 
     if (m_fbo)

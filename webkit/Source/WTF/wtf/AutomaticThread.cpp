@@ -31,6 +31,10 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Threading.h>
 
+#if defined(METROSURF)
+extern "C" void mi_trim_this_thread(void);
+#endif
+
 namespace WTF {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(AutomaticThread);
@@ -117,7 +121,7 @@ AutomaticThread::AutomaticThread(const AbstractLocker& locker, Box<Lock> lock, R
 AutomaticThread::AutomaticThread(const AbstractLocker& locker, Box<Lock> lock, Ref<AutomaticThreadCondition>&& condition, ThreadType type, ThreadQOS qos, Seconds timeout)
     : m_lock(lock)
     , m_condition(WTF::move(condition))
-#if defined(WP81)
+#if defined(METROSURF)
     , m_timeout(Seconds::infinity())
 #else
     , m_timeout(timeout)
@@ -125,7 +129,7 @@ AutomaticThread::AutomaticThread(const AbstractLocker& locker, Box<Lock> lock, R
     , m_threadType(type)
     , m_qos(qos)
 {
-#if defined(WP81)
+#if defined(METROSURF)
     UNUSED_PARAM(timeout);
 #endif
     if (verbose)
@@ -222,6 +226,10 @@ void AutomaticThread::start(const AbstractLocker&)
                 stopImpl(locker);
             };
             
+#if defined(METROSURF)
+            static constexpr Seconds timesToTrim[] = { 3_s, 10_s, 30_s, 90_s };
+            unsigned timesTrimmed = 0;
+#endif
             for (;;) {
                 {
                     Locker locker { *m_lock };
@@ -235,6 +243,17 @@ void AutomaticThread::start(const AbstractLocker&)
 
                         // Shut the thread down after a timeout.
                         m_isWaiting = true;
+#if defined(METROSURF)
+                        while (m_isWaiting) {
+                            m_waitCondition.waitFor(*m_lock, timesTrimmed < std::size(timesToTrim) ? timesToTrim[timesTrimmed] : Seconds::infinity());
+                            if (!m_isWaiting || timesTrimmed == std::size(timesToTrim))
+                                continue;
+                            timesTrimmed++;
+                            DropLockForScope unlocker { locker };
+                            mi_trim_this_thread();
+                        }
+                        continue;
+#endif
                         bool awokenByNotify =
                             m_waitCondition.waitFor(*m_lock, m_timeout);
                         if (verbose && !awokenByNotify && !m_isWaiting)
@@ -251,6 +270,9 @@ void AutomaticThread::start(const AbstractLocker&)
                     }
                 }
                 
+#if defined(METROSURF)
+                timesTrimmed = 0;
+#endif
                 WorkResult result = work();
                 if (result == WorkResult::Stop) {
                     Locker locker { *m_lock };

@@ -1672,6 +1672,9 @@ public:
     void compileSetPrivateBrand(Node*);
     void compileGetByOffset(Node*);
     void compilePutByOffset(Node*);
+#if USE(JSVALUE32_64)
+    bool isUnpublishedNewObject(Node* object);
+#endif
     void compileMatchStructure(Node*);
     // If this returns false it means that we terminated speculative execution.
     bool getIntTypedArrayStoreOperand(

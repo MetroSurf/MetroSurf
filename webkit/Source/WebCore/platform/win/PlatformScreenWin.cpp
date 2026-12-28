@@ -38,10 +38,10 @@
 
 namespace WebCore {
 
-#if defined(WP81)
+#if defined(METROSURF)
 static FloatSize s_screenSize { 320, 480 };
 
-void setScreenSizeForWP81(FloatSize size)
+void setScreenSizeFor(FloatSize size)
 {
     s_screenSize = size;
 }

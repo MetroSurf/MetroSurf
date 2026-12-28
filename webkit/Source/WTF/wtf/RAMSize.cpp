@@ -43,7 +43,7 @@ namespace WTF {
 
 size_t ramSize()
 {
-#if defined(WP81)
+#if defined(METROSURF)
     return availableMemory();
 #else
     static size_t ramSize = availableMemory();

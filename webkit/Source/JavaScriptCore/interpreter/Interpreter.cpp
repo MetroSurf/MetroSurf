@@ -30,6 +30,7 @@
 #include "config.h"
 #include "Interpreter.h"
 
+#include "EngineHooks.h"
 #include "AbortReason.h"
 #include "AbstractModuleRecord.h"
 #include "ArgList.h"
@@ -103,12 +104,12 @@
 
 namespace JSC {
 
-#if defined(WP81)
-std::atomic<bool> g_wp81ScriptsBlocked;
+#if defined(METROSURF)
+std::atomic<bool> g_scriptsBlocked;
 
-static ALWAYS_INLINE bool wp81EntryBlocked(VM& vm)
+static ALWAYS_INLINE bool entryBlocked(VM& vm)
 {
-    if (!g_wp81ScriptsBlocked.load(std::memory_order_relaxed)) [[likely]]
+    if (!g_scriptsBlocked.load(std::memory_order_relaxed)) [[likely]]
         return false;
     return !vm.entryScope;
 }
@@ -1035,8 +1036,8 @@ JSValue Interpreter::executeProgram(const SourceCode& source, JSGlobalObject*, J
 {
     VM& vm = this->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
-#if defined(WP81)
-    if (wp81EntryBlocked(vm)) [[unlikely]]
+#if defined(METROSURF)
+    if (entryBlocked(vm)) [[unlikely]]
         return jsUndefined();
 #endif
     JSScope* scope = thisObj->realm()->globalScope();
@@ -1284,8 +1285,8 @@ ALWAYS_INLINE JSValue Interpreter::executeCallImpl(VM& vm, JSObject* function, c
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     scope.assertNoException();
-#if defined(WP81)
-    if (wp81EntryBlocked(vm)) [[unlikely]]
+#if defined(METROSURF)
+    if (entryBlocked(vm)) [[unlikely]]
         return jsUndefined();
 #endif
 
@@ -1704,8 +1705,8 @@ JSValue Interpreter::executeModuleProgram(JSModuleRecord* record, ModuleProgramE
 
     ASSERT_UNUSED(lexicalGlobalObject, &vm == &lexicalGlobalObject->vm());
     throwScope.assertNoException();
-#if defined(WP81)
-    if (wp81EntryBlocked(vm)) [[unlikely]]
+#if defined(METROSURF)
+    if (entryBlocked(vm)) [[unlikely]]
         return jsUndefined();
 #endif
     ASSERT(!vm.isCollectorBusyOnCurrentThread());

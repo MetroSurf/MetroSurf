@@ -368,7 +368,11 @@ static bool shouldGesturesTriggerActive()
     // If the platform we're on supports GestureTapDown and GestureTapCancel then we'll
     // rely on them to set the active state. Unfortunately there's no generic way to
     // know in advance what event types are supported.
+#if defined(METROSURF)
+    return true;
+#else
     return false;
+#endif
 }
 #endif
 
@@ -5447,6 +5451,18 @@ Expected<bool, RemoteFrameGeometryTransformer> EventHandler::handleTouchEvent(co
 {
     Ref frame = m_frame.get();
 
+#if defined(METROSURF)
+    auto forgetLiftedFingers = makeScopeExit([&] {
+        RefPtr page = frame->page();
+        if (!page)
+            return;
+        for (auto& point : event.touchPoints()) {
+            if (point.state() == PlatformTouchPoint::TouchReleased || point.state() == PlatformTouchPoint::TouchCancelled)
+                page->pointerCaptureController().touchWithIdentifierWasRemoved(PointerEvent::pointerIdForTouchPoint(point));
+        }
+    });
+#endif
+
     // First build up the lists to use for the 'touches', 'targetTouches' and 'changedTouches' attributes
     // in the JS event. See https://www.sitepen.com/blog/touching-and-gesturing-on-the-iphone/
     // for an overview of how these lists fit together.
@@ -5534,9 +5550,10 @@ Expected<bool, RemoteFrameGeometryTransformer> EventHandler::handleTouchEvent(co
                 continue;
 
             RefPtr element = result.targetElement();
-            ASSERT(element);
+            if (!element)
+                continue;
 
-            if (element && InspectorInstrumentation::handleTouchEvent(frame, *element))
+            if (InspectorInstrumentation::handleTouchEvent(frame, *element))
                 return true;
 
             Ref doc = element->document();
@@ -5568,7 +5585,7 @@ Expected<bool, RemoteFrameGeometryTransformer> EventHandler::handleTouchEvent(co
         if (!touchTargetNode)
             continue;
         Ref document = touchTargetNode->document();
-#if !defined(WP81)
+#if !defined(METROSURF)
         if (!document->hasTouchEventHandlers())
             continue;
 #endif
@@ -5576,7 +5593,11 @@ Expected<bool, RemoteFrameGeometryTransformer> EventHandler::handleTouchEvent(co
         if (!targetFrame)
             continue;
 
-#if PLATFORM(WPE) || PLATFORM(GTK) || defined(WP81)
+#if PLATFORM(WPE) || PLATFORM(GTK) || defined(METROSURF)
+#if defined(METROSURF)
+        if (pointState != PlatformTouchPoint::TouchStationary
+            && !protect(document->page())->pointerCaptureController().hasCancelledPointerEventForIdentifier(PointerEvent::pointerIdForTouchPoint(point))) {
+#endif
         RefPtr<EventTarget> pointerTarget = touchTarget;
 
         if (pointState != PlatformTouchPoint::TouchPressed) {
@@ -5601,10 +5622,14 @@ Expected<bool, RemoteFrameGeometryTransformer> EventHandler::handleTouchEvent(co
         // If pointerdown was canceled via preventDefault(), suppress compatibility mouse events
         // by marking the touch event as handled. This propagates to the UIProcess via
         // doneWithTouchEvent(wasEventHandled=true), preventing gesture-based mouse synthesis.
+#if !defined(METROSURF)
         if (page->pointerCaptureController().preventsCompatibilityMouseEventsForIdentifier(PointerEvent::pointerIdForTouchPoint(point)))
             swallowedEvent = true;
+#else
+        }
 #endif
-#if defined(WP81)
+#endif
+#if defined(METROSURF)
         if (!document->hasTouchEventHandlers())
             continue;
 #endif

@@ -22,6 +22,7 @@
 #include "config.h"
 #include "TextureMapperShaderProgram.h"
 
+#include "PhoneGraphics.h"
 #if USE(TEXTURE_MAPPER)
 
 #include "GLContext.h"
@@ -203,7 +204,7 @@ static const char* vertexTemplateCommon =
 // rectangle so we need 30 components to receive the 10 rectangles.
 //
 // Keep this is sync with the values defined in ClipStack.h
-#if defined(WP81)
+#if defined(METROSURF)
 #define ROUNDED_RECT_CONSTANTS                       \
     GLSL_DIRECTIVE(define ROUNDED_RECT_MAX_RECTS 2) \
     GLSL_DIRECTIVE(define ROUNDED_RECT_ARRAY_SIZE 6) \
@@ -564,14 +565,16 @@ static const char* fragmentTemplateCommon =
         }
 
         void applySolidColor(inout vec4 color) { color *= u_color; }
+        void applySolidColorBelow(inout vec4 color) { color = sourceOver(color, u_color); }
 
         float ellipsisDist(highp vec2 p, highp vec2 radius)
         {
             if (radius == vec2(0, 0))
                 return 0.0;
 
-            highp vec2 p0 = p / radius;
-            highp vec2 p1 = 2.0 * p0 / radius;
+            highp vec2 safeRadius = max(radius, vec2(0.0001, 0.0001));
+            highp vec2 p0 = p / safeRadius;
+            highp vec2 p1 = 2.0 * p0 / safeRadius;
 
             return (dot(p0, p0) - 1.0) / length (p1);
         }
@@ -582,6 +585,34 @@ static const char* fragmentTemplateCommon =
             return clamp(0.5 - d, 0.0, 1.0);
         }
 
+    )
+#if defined(METROSURF)
+    STRINGIFY(
+        float roundedRectCoverage(highp vec2 p, highp vec4 bounds, highp vec2 topLeftRadii, highp vec2 topRightRadii, highp vec2 bottomLeftRadii, highp vec2 bottomRightRadii)
+        {
+            if (p.x < bounds.x || p.y < bounds.y || p.x >= bounds.z || p.y >= bounds.w)
+                return 0.0;
+
+            highp vec2 topLeftCenter = bounds.xy + topLeftRadii;
+            highp vec2 topRightCenter = bounds.zy + (topRightRadii * vec2(-1, 1));
+            highp vec2 bottomLeftCenter = bounds.xw + (bottomLeftRadii * vec2(1, -1));
+            highp vec2 bottomRightCenter = bounds.zw + (bottomRightRadii * vec2(-1, -1));
+
+            bool inTopLeft = p.x < topLeftCenter.x && p.y < topLeftCenter.y;
+            bool inTopRight = p.x > topRightCenter.x && p.y < topRightCenter.y;
+            bool inBottomLeft = p.x < bottomLeftCenter.x && p.y > bottomLeftCenter.y;
+            bool inBottomRight = p.x > bottomRightCenter.x && p.y > bottomRightCenter.y;
+            if (!(inTopLeft || inTopRight || inBottomLeft || inBottomRight))
+                return 1.0;
+
+            highp vec2 center = inTopLeft ? topLeftCenter : (inTopRight ? topRightCenter : (inBottomLeft ? bottomLeftCenter : bottomRightCenter));
+            highp vec2 radii = inTopLeft ? topLeftRadii : (inTopRight ? topRightRadii : (inBottomLeft ? bottomLeftRadii : bottomRightRadii));
+            return ellipsisCoverage(p, center, radii);
+        }
+
+    )
+#else
+    STRINGIFY(
         float roundedRectCoverage(highp vec2 p, highp vec4 bounds, highp vec2 topLeftRadii, highp vec2 topRightRadii, highp vec2 bottomLeftRadii, highp vec2 bottomRightRadii)
         {
             if (p.x < bounds.x || p.y < bounds.y || p.x >= bounds.z || p.y >= bounds.w)
@@ -607,6 +638,9 @@ static const char* fragmentTemplateCommon =
             return 1.0;
         }
 
+    )
+#endif
+    STRINGIFY(
         void applyRoundedRectClip(inout vec4 color)
         {
             // This works by checking whether the fragment position, once the transform is applied,
@@ -710,6 +744,11 @@ Ref<TextureMapperShaderProgram> TextureMapperShaderProgram::create(TextureMapper
     SET_APPLIER_FROM_OPTIONS(TextureNV21);
     SET_APPLIER_FROM_OPTIONS(TexturePackedYUV);
     SET_APPLIER_FROM_OPTIONS(ToneMapPQ);
+#if defined(METROSURF)
+    if (options.containsAll({ TextureMapperShaderProgram::TextureRGB, TextureMapperShaderProgram::SolidColor }))
+        optionsApplierBuilder.append("#define applySolidColorIfNeeded applySolidColorBelow\n"_s);
+    else
+#endif
     SET_APPLIER_FROM_OPTIONS(SolidColor);
     SET_APPLIER_FROM_OPTIONS(Opacity);
     SET_APPLIER_FROM_OPTIONS(Antialiasing);
@@ -823,20 +862,20 @@ static CString getProgramLog(GLuint program)
 }
 #endif
 
-#if defined(WP81)
-bool (*g_wp81LoadShaderProgram)(unsigned program, std::span<const char> vertex, std::span<const char> fragment);
-void (*g_wp81StoreShaderProgram)(unsigned program, std::span<const char> vertex, std::span<const char> fragment);
+#if defined(METROSURF)
+bool (*g_loadShaderProgram)(unsigned program, std::span<const char> vertex, std::span<const char> fragment);
+void (*g_storeShaderProgram)(unsigned program, std::span<const char> vertex, std::span<const char> fragment);
 #endif
 
 TextureMapperShaderProgram::TextureMapperShaderProgram(const String& vertex, const String& fragment)
 {
-#if defined(WP81)
+#if defined(METROSURF)
     {
         CString vertexCString = vertex.utf8();
         CString fragmentCString = fragment.utf8();
-        if (g_wp81LoadShaderProgram) {
+        if (g_loadShaderProgram) {
             m_id = glCreateProgram();
-            if (g_wp81LoadShaderProgram(m_id, vertexCString.span(), fragmentCString.span()))
+            if (g_loadShaderProgram(m_id, vertexCString.span(), fragmentCString.span()))
                 return;
             glDeleteProgram(m_id);
             m_id = 0;
@@ -856,8 +895,12 @@ TextureMapperShaderProgram::TextureMapperShaderProgram(const String& vertex, con
         glAttachShader(m_id, m_vertexShader);
         glAttachShader(m_id, m_fragmentShader);
         glLinkProgram(m_id);
-        if (g_wp81StoreShaderProgram)
-            g_wp81StoreShaderProgram(m_id, vertexCString.span(), fragmentCString.span());
+        if (g_storeShaderProgram)
+            g_storeShaderProgram(m_id, vertexCString.span(), fragmentCString.span());
+        glDetachShader(m_id, m_vertexShader);
+        glDeleteShader(std::exchange(m_vertexShader, 0));
+        glDetachShader(m_id, m_fragmentShader);
+        glDeleteShader(std::exchange(m_fragmentShader, 0));
         return;
     }
 #endif

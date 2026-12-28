@@ -37,10 +37,12 @@
 #include "DocumentPage.h"
 #include "DocumentView.h"
 #include "ElementChildIteratorInlines.h"
+#include "ElementInlines.h"
 #include "Frame.h"
 #include "FrameSnapshotting.h"
 #include "HTMLCanvasElement.h"
 #include "HTMLImageElement.h"
+#include "HTMLNames.h"
 #include "HTMLPictureElement.h"
 #include "HTMLVideoElement.h"
 #include "Image.h"
@@ -210,6 +212,198 @@ void FrameConsoleClient::addMessage(MessageSource source, MessageLevel level, co
     addMessage(WTF::move(message));
 }
 
+#if defined(METROSURF)
+static bool s_describesObjects;
+
+void FrameConsoleClient::setDescribesObjects(bool describes)
+{
+    s_describesObjects = describes;
+}
+
+static constexpr unsigned maximumDescriptionLength = 4000;
+
+struct DescriptionLimits {
+    unsigned depth { 3 };
+    unsigned entries { 30 };
+    unsigned length { maximumDescriptionLength };
+};
+
+static void describe(StringBuilder& text, JSC::JSGlobalObject* globalObject, JSC::JSValue value, const DescriptionLimits& limits, unsigned depth)
+{
+    if (text.length() > limits.length)
+        return;
+
+    auto& vm = globalObject->vm();
+    if (value.isString()) {
+        text.append('"', value.toWTFString(globalObject).left(1000), '"');
+        return;
+    }
+    if (value.isSymbol()) {
+        text.append("Symbol()"_s);
+        return;
+    }
+    if (!value.isObject()) {
+        text.append(value.toWTFString(globalObject));
+        return;
+    }
+
+    auto* object = asObject(value);
+    if (object->type() == JSC::ProxyObjectType) {
+        text.append("Proxy"_s);
+        return;
+    }
+    if (auto* error = dynamicDowncast<JSC::ErrorInstance>(object)) {
+        text.append(error->sanitizedToString(globalObject));
+        return;
+    }
+    if (auto* function = dynamicDowncast<JSC::JSFunction>(object)) {
+        text.append("function "_s, function->name(vm), "()"_s);
+        return;
+    }
+    if (auto* node = dynamicDowncast<JSNode>(object)) {
+        RefPtr element = dynamicDowncast<Element>(node->wrapped());
+        if (!element) {
+            text.append(node->wrapped().nodeName());
+            return;
+        }
+        text.append('<', element->localName());
+        for (auto& name : { HTMLNames::idAttr.get(), HTMLNames::classAttr.get() }) {
+            if (auto& attribute = element->attributeWithoutSynchronization(name); !attribute.isEmpty())
+                text.append(' ', name.localName(), "=\""_s, attribute, '"');
+        }
+        text.append('>');
+        return;
+    }
+
+    if (JSC::isJSArray(object)) {
+        unsigned length = uncheckedDowncast<JSC::JSArray>(object)->length();
+        if (depth >= limits.depth) {
+            text.append("Array("_s, length, ')');
+            return;
+        }
+        text.append('[');
+        for (unsigned i = 0; i < length; ++i) {
+            if (i)
+                text.append(", "_s);
+            if (i == limits.entries || text.length() > limits.length) {
+                text.append(length - i, " more"_s);
+                break;
+            }
+            if (object->canGetIndexQuickly(i))
+                describe(text, globalObject, object->getIndexQuickly(i), limits, depth + 1);
+            else
+                text.append("empty"_s);
+        }
+        text.append(']');
+        return;
+    }
+
+    auto className = JSC::JSObject::calculatedClassName(object);
+    bool isPlain = className == "Object"_s;
+    if (!isPlain)
+        text.append(className, ' ');
+
+    Vector<std::pair<String, JSC::JSValue>> properties;
+    bool hasMore = false;
+    if (depth < limits.depth) {
+        object->structure()->forEachProperty(vm, [&](const auto& entry) {
+            if (entry.key()->isSymbol() || (entry.attributes() & JSC::PropertyAttribute::DontEnum))
+                return true;
+            if (properties.size() == limits.entries) {
+                hasMore = true;
+                return false;
+            }
+            properties.append({ String(entry.key()), object->getDirect(entry.offset()) });
+            return true;
+        });
+    } else
+        hasMore = true;
+
+    if (!isPlain && properties.isEmpty() && !hasMore) {
+        text.append("{}"_s);
+        return;
+    }
+    text.append('{');
+    bool isFirst = true;
+    for (auto& [name, propertyValue] : properties) {
+        if (!isFirst)
+            text.append(", "_s);
+        isFirst = false;
+        text.append(name, ": "_s);
+        if (!propertyValue || propertyValue.isGetterSetter() || propertyValue.isCustomGetterSetter())
+            text.append("(...)"_s);
+        else
+            describe(text, globalObject, propertyValue, limits, depth + 1);
+    }
+    if (hasMore)
+        text.append(isFirst ? "..."_s : ", ..."_s);
+    text.append('}');
+    JSC::ensureStillAliveHere(object);
+}
+
+String FrameConsoleClient::describeValue(JSC::JSGlobalObject* globalObject, JSC::JSValue value)
+{
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(globalObject->vm());
+    StringBuilder text;
+    describe(text, globalObject, value, { }, 0);
+    scope.clearException();
+    return text.toString();
+}
+
+static String describeArguments(JSC::JSGlobalObject* globalObject, const Inspector::ScriptArguments& arguments)
+{
+    StringBuilder text;
+    size_t count = arguments.argumentCount();
+    size_t objects = 0;
+    for (size_t i = 0; i < count; ++i)
+        objects += arguments.argumentAt(i).isObject();
+
+    DescriptionLimits limits;
+    if (objects > 1) {
+        limits.depth = 1;
+        limits.entries = 5;
+    }
+    auto append = [&](JSC::JSValue value) {
+        if (text.length() > maximumDescriptionLength)
+            return;
+        if (value.isString())
+            text.append(value.toWTFString(globalObject).left(maximumDescriptionLength));
+        else
+            describe(text, globalObject, value, limits, 0);
+    };
+
+    size_t next = 0;
+    if (count > 1 && arguments.argumentAt(0).isString()) {
+        String format = arguments.argumentAt(0).toWTFString(globalObject);
+        next = 1;
+        for (unsigned i = 0; i < format.length() && text.length() <= maximumDescriptionLength; ++i) {
+            if (format[i] == '%' && i + 1 < format.length()) {
+                char16_t kind = format[i + 1];
+                if (kind == '%') {
+                    text.append('%');
+                    ++i;
+                    continue;
+                }
+                if (next < count && (kind == 's' || kind == 'd' || kind == 'i' || kind == 'f' || kind == 'o' || kind == 'O' || kind == 'c')) {
+                    if (kind != 'c')
+                        append(arguments.argumentAt(next));
+                    ++next;
+                    ++i;
+                    continue;
+                }
+            }
+            text.append(format[i]);
+        }
+    }
+    for (; next < count && text.length() <= maximumDescriptionLength; ++next) {
+        if (!text.isEmpty())
+            text.append(' ');
+        append(arguments.argumentAt(next));
+    }
+    return text.toString();
+}
+#endif
+
 void FrameConsoleClient::messageWithTypeAndLevel(MessageType type, MessageLevel level, JSC::JSGlobalObject* lexicalGlobalObject, Ref<Inspector::ScriptArguments>&& arguments)
 {
     String messageText;
@@ -240,10 +434,15 @@ void FrameConsoleClient::messageWithTypeAndLevel(MessageType type, MessageLevel 
         return;
 
     if (arguments->argumentCount()) {
-#if defined(WP81)
+#if defined(METROSURF)
         StringBuilder allArguments;
-        allArguments.append(messageText);
-        for (size_t i = 1; i < arguments->argumentCount(); ++i) {
+        if (s_describesObjects) {
+            auto scope = DECLARE_TOP_EXCEPTION_SCOPE(lexicalGlobalObject->vm());
+            allArguments.append(describeArguments(lexicalGlobalObject, arguments));
+            scope.clearException();
+        } else
+            allArguments.append(messageText);
+        for (size_t i = 1; !s_describesObjects && i < arguments->argumentCount(); ++i) {
             JSC::JSValue value = arguments->argumentAt(i);
             allArguments.append(' ');
             if (value.isString() || value.isNumber() || value.isBoolean() || value.isUndefinedOrNull())

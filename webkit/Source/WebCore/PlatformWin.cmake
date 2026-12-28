@@ -239,10 +239,36 @@ if (USE_SKIA)
     list(APPEND WebCore_PRIVATE_LIBRARIES ${SHARPYUV_LIBS})
 endif ()
 
-if (NOT WP81)
+if (NOT METROSURF)
     list(APPEND WebCore_SOURCES platform/win/MainThreadSharedTimerWin.cpp)
 endif ()
 
-if (WP81)
+if (METROSURF)
+    set(METROSURF_PORT_DIR ${METROSURF_ROOT}/src/webkit-open/Port)
     list(APPEND WebCore_SOURCES dom/glib/PointerEventGLib.cpp)
+
+    list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES ${METROSURF_PORT_DIR})
+    list(APPEND WebCore_SOURCES
+        ${METROSURF_PORT_DIR}/ContentBlocker.cpp
+        ${METROSURF_PORT_DIR}/PhoneFFTFrame.cpp
+        ${METROSURF_PORT_DIR}/MediaHooks.cpp
+        ${METROSURF_PORT_DIR}/MediaStreamTrackAudioSourceProvider.cpp
+        ${METROSURF_PORT_DIR}/PhonePasteboard.cpp
+        ${METROSURF_PORT_DIR}/RequestWatcher.cpp
+        ${METROSURF_PORT_DIR}/PhoneVideoFrame.cpp
+    )
+    list(REMOVE_ITEM WebCore_SOURCES platform/win/PasteboardWin.cpp)
+    list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+        platform/mediarecorder/MediaRecorderPrivate.h
+
+        ${METROSURF_PORT_DIR}/ContentBlocker.h
+        ${METROSURF_PORT_DIR}/AudioRing.h
+        ${METROSURF_PORT_DIR}/CookieWatcher.h
+        ${METROSURF_PORT_DIR}/AudioStreamData.h
+        ${METROSURF_PORT_DIR}/MediaHooks.h
+        ${METROSURF_PORT_DIR}/NetworkHooks.h
+        ${METROSURF_PORT_DIR}/RequestWatcher.h
+        ${METROSURF_PORT_DIR}/TextSelection.h
+        ${METROSURF_PORT_DIR}/PhoneVideoFrame.h
+    )
 endif ()

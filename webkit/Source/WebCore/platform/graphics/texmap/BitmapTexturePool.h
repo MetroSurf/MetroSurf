@@ -60,8 +60,10 @@ public:
 #if USE(GRAPHICS_LAYER_WC)
     void releaseUnusedTexturesNow() { releaseUnusedTexturesTimerFired(); }
 #endif
-#if defined(WP81)
-    void wp81ReleaseUnusedTextures() { releaseUnusedTexturesTimerFired(); }
+#if defined(METROSURF)
+    void releaseUnusedTextures() { releaseUnusedTexturesTimerFired(); }
+    WEBCORE_EXPORT void releaseAllUnusedTextures();
+    size_t releaseRetiredTextures(const Vector<const BitmapTexture*>&);
 #endif
 
 private:

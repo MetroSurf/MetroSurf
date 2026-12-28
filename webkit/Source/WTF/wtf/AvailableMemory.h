@@ -32,11 +32,11 @@ namespace WTF {
 
 WTF_EXPORT_PRIVATE size_t availableMemory();
 
-#if defined(WP81)
-WTF_EXPORT_PRIVATE void setAppMemoryLimitForWP81(size_t bytes);
+#if defined(METROSURF)
+WTF_EXPORT_PRIVATE void setAppMemoryLimitFor(size_t bytes);
 #endif
 
-#if PLATFORM(IOS_FAMILY) || OS(LINUX) || OS(FREEBSD) || defined(WP81)
+#if PLATFORM(IOS_FAMILY) || OS(LINUX) || OS(FREEBSD) || defined(METROSURF)
 struct MemoryStatus {
     MemoryStatus(size_t memoryFootprint, double percentAvailableMemoryInUse)
         : memoryFootprint(memoryFootprint)
@@ -59,7 +59,7 @@ inline double percentAvailableMemoryInUse()
 
 inline bool isUnderMemoryPressure()
 {
-#if PLATFORM(IOS_FAMILY) || OS(LINUX) || OS(FREEBSD) || defined(WP81)
+#if PLATFORM(IOS_FAMILY) || OS(LINUX) || OS(FREEBSD) || defined(METROSURF)
     constexpr double memoryPressureThreshold = 0.75;
     return percentAvailableMemoryInUse() > memoryPressureThreshold;
 #else

@@ -309,7 +309,7 @@ void ResourceHandle::setDefersLoading(bool defers)
     platformSetDefersLoading(defers);
 }
 
-#if USE(SOUP) || (USE(CURL) && !defined(WP81))
+#if USE(SOUP) || (USE(CURL) && !defined(METROSURF))
 ResourceHandleInternal::~ResourceHandleInternal() = default;
 
 ResourceHandle::~ResourceHandle()

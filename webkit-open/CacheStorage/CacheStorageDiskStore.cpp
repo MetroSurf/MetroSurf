@@ -338,6 +338,9 @@ static std::optional<StoredRecordInformation> readRecordInfoFromFileData(const F
     if (metaData->cacheStorageVersion != currentVersion || metaData->timeStamp > WallTime::now())
         return std::nullopt;
 
+    if (metaData->headerOffset > fileData.size() || metaData->headerSize > fileData.size() - metaData->headerOffset)
+        return std::nullopt;
+
     auto headerData = fileData.subspan(metaData->headerOffset, metaData->headerSize);
     if (metaData->headerHash != computeSHA1(headerData, salt))
         return std::nullopt;

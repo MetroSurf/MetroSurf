@@ -40,6 +40,7 @@
 #include "NativeImage.h"
 #include "TextureMapperLayer.h"
 #include <wtf/MainThread.h>
+#include <wtf/RunLoop.h>
 
 #if USE(SKIA)
 #include "SkiaCompositingLayer.h"
@@ -130,6 +131,21 @@ static bool shouldReleaseBuffer(CoordinatedPlatformLayerBuffer* buffer)
 
     return true;
 }
+
+#if defined(METROSURF)
+FloatRect CoordinatedPlatformLayer::drawnRect() const
+{
+    ASSERT(!isMainThread());
+    if (!m_target || !m_target->toSurfaceTransform().isAffine())
+        return { };
+    {
+        Locker locker { m_lock };
+        if (!m_backingStore && !m_contentsBuffer.committed && !m_imageBackingStore.committed)
+            return { };
+    }
+    return m_target->toSurfaceTransform().mapRect(FloatRect { { }, m_target->size() });
+}
+#endif
 
 void CoordinatedPlatformLayer::invalidateTarget()
 {
@@ -391,13 +407,14 @@ void CoordinatedPlatformLayer::setOpacity(float opacity)
     notifyCompositionRequired();
 }
 
-void CoordinatedPlatformLayer::setBlendMode(BlendMode blendMode)
+void CoordinatedPlatformLayer::setBlendMode(BlendMode blendMode, bool isolatesBlending)
 {
     assertIsHeld(m_lock);
-    if (m_blendMode == blendMode)
+    if (m_blendMode == blendMode && m_isolatesBlending == isolatesBlending)
         return;
 
     m_blendMode = blendMode;
+    m_isolatesBlending = isolatesBlending;
     m_pendingChanges.add(Change::BlendMode);
     damageWholeLayer();
     notifyCompositionRequired();
@@ -837,6 +854,29 @@ bool CoordinatedPlatformLayer::needsBackingStore() const
     return !hasOpacityZeroFilter;
 }
 
+void CoordinatedPlatformLayer::waitForFarTiles(Seconds delay)
+{
+    RunLoop::mainSingleton().dispatchAfter(delay, [weakThis = ThreadSafeWeakPtr { *this }] {
+        RefPtr protectedThis = weakThis.get();
+        if (!protectedThis)
+            return;
+        assertIsMainThread();
+        RefPtr<CoordinatedBackingStoreProxy> backingStoreProxy;
+        {
+            Locker locker { protectedThis->m_lock };
+            backingStoreProxy = protectedThis->m_backingStoreProxy;
+        }
+        if (auto time = backingStoreProxy ? backingStoreProxy->timeUntilFarTiles() : 0_s; time > 0_s) {
+            protectedThis->waitForFarTiles(time);
+            return;
+        }
+        protectedThis->m_waitsForFarTiles = false;
+        protectedThis->m_needsTilesUpdate = true;
+        if (auto* owner = protectedThis->owner())
+            owner->client().notifySubsequentFlushRequired(owner);
+    });
+}
+
 void CoordinatedPlatformLayer::updateBackingStore()
 {
     assertIsMainThread();
@@ -865,9 +905,17 @@ void CoordinatedPlatformLayer::updateBackingStore()
     m_needsTilesUpdate = false;
     m_pendingTilesCreation = updateResult.contains(CoordinatedBackingStoreProxy::UpdateResult::TilesPending);
 
+#if defined(METROSURF)
+    if (updateResult.contains(CoordinatedBackingStoreProxy::UpdateResult::TilesPostponed) && !std::exchange(m_waitsForFarTiles, true))
+        waitForFarTiles(backingStoreProxy->timeUntilFarTiles());
+#endif
+
     bool tilesChanged = updateResult.contains(CoordinatedBackingStoreProxy::UpdateResult::TilesChanged);
     {
         Locker locker { m_lock };
+#if defined(METROSURF)
+        m_tilesVisibleRect = m_transformedVisibleRect;
+#endif
 #if ENABLE(DAMAGE_TRACKING)
         addDamage(WTF::move(damage));
 #endif
@@ -892,6 +940,9 @@ void CoordinatedPlatformLayer::updateContents(bool affectedByTransformAnimation)
     if (needsBackingStore()) {
         if (!m_backingStoreProxy) {
             m_backingStoreProxy = CoordinatedBackingStoreProxy::create();
+#if defined(METROSURF)
+            m_hasNewBackingStoreProxy = true;
+#endif
             m_backingStoreProxy->setAffectedByTransformAnimation(affectedByTransformAnimation);
             m_needsTilesUpdate = true;
             m_pendingChanges.add(Change::BackingStore);
@@ -1074,6 +1125,12 @@ void CoordinatedPlatformLayer::flushCompositingState(const OptionSet<Composition
 void CoordinatedPlatformLayer::flushCompositingStateOnTarget(const OptionSet<CompositionReason>& reasons, TextureMapperLayer& layer)
 {
     assertIsHeld(m_lock);
+#if defined(METROSURF)
+    auto changes = m_pendingChanges;
+    changes.remove({ Change::Position, Change::Transform, Change::Opacity });
+    if (!changes.isEmpty())
+        layer.contentsChanged();
+#endif
     if (reasons.containsAny({ CompositionReason::RenderingUpdate, CompositionReason::AsyncScrolling })) {
         if (m_pendingChanges.contains(Change::ContentsRect)) {
             layer.setContentsRect(m_contentsRect);
@@ -1127,8 +1184,19 @@ void CoordinatedPlatformLayer::flushCompositingStateOnTarget(const OptionSet<Com
             m_pendingChanges.remove(Change::Opacity);
         }
 
+#if defined(METROSURF)
+        if (m_pendingChanges.contains(Change::BlendMode)) {
+            layer.setBlendMode(m_blendMode, m_isolatesBlending);
+            m_pendingChanges.remove(Change::BlendMode);
+        }
+#endif
+
         if (m_pendingChanges.contains(Change::BackingStore)) {
             if (m_backingStoreProxy) {
+#if defined(METROSURF)
+                if (std::exchange(m_hasNewBackingStoreProxy, false))
+                    m_backingStore = nullptr;
+#endif
                 if (!m_backingStore)
                     m_backingStore = CoordinatedBackingStore::create();
                 layer.setBackingStore(m_backingStore.get());
@@ -1233,6 +1301,10 @@ void CoordinatedPlatformLayer::flushCompositingStateOnTarget(const OptionSet<Com
             m_backingStore->resize(layer.size(), m_contentsScale);
 
             auto update = m_backingStoreProxy->takePendingUpdate();
+#if defined(METROSURF)
+            if (update.tilesToCreate().size() || update.tilesToRemove().size() || update.tilesToUpdate().size())
+                layer.contentsChanged();
+#endif
             for (auto tileID : update.tilesToCreate())
                 m_backingStore->createTile(tileID);
             for (auto tileID : update.tilesToRemove())
@@ -1247,7 +1319,7 @@ void CoordinatedPlatformLayer::flushCompositingStateOnTarget(const OptionSet<Com
             m_contentsBuffer.committed = WTF::move(m_contentsBuffer.pending);
             m_contentsBuffer.hasCommitted = !!m_contentsBuffer.committed;
             m_pendingChanges.remove(Change::ContentsBuffer);
-#if defined(WP81) && ENABLE(DAMAGE_TRACKING)
+#if defined(METROSURF) && ENABLE(DAMAGE_TRACKING)
             if (m_pendingChanges.contains(Change::Damage)) {
                 layer.setDamage(*std::exchange(m_damage, std::nullopt));
                 m_pendingChanges.remove(Change::Damage);
@@ -1255,6 +1327,13 @@ void CoordinatedPlatformLayer::flushCompositingStateOnTarget(const OptionSet<Com
 #endif
         }
 
+#if defined(METROSURF)
+        if (m_contentsBuffer.committed) {
+            bool isVideoFrame = m_contentsBuffer.committed->type() == CoordinatedPlatformLayerBuffer::Type::D3DShared && m_contentsBuffer.committed->flags().isEmpty();
+            layer.setContentsKind(isVideoFrame ? TextureMapperLayer::ContentsKind::Opaque : TextureMapperLayer::ContentsKind::Other);
+        } else
+            layer.setContentsKind(m_imageBackingStore.committed ? TextureMapperLayer::ContentsKind::Picture : TextureMapperLayer::ContentsKind::Other);
+#endif
         if (m_contentsBuffer.committed)
             layer.setContentsLayer(m_contentsBuffer.committed.get());
         else if (m_imageBackingStore.committed) {
@@ -1482,10 +1561,49 @@ void CoordinatedPlatformLayer::processPendingBackingStoreTileUpdates()
     }
 #endif
 
-    Locker locker { m_lock };
-    if (m_backingStore)
-        m_backingStore->processPendingUpdates();
+    RefPtr<CoordinatedBackingStore> backingStore;
+    {
+        Locker locker { m_lock };
+        backingStore = m_backingStore;
+    }
+    if (backingStore) {
+#if defined(METROSURF)
+        if (m_target && backingStore->hasPendingUpdates())
+            m_target->contentsChanged();
+#endif
+        backingStore->processPendingUpdates();
+    }
 }
+
+#if defined(METROSURF)
+bool CoordinatedPlatformLayer::phoneProcessPendingBackingStoreTileUpdates(const std::optional<FloatRect>& screen, bool onlyBlank, MonotonicTime deadline, bool& didUpdateTile)
+{
+    ASSERT(!isMainThread());
+    RefPtr<CoordinatedBackingStore> backingStore;
+    FloatRect visibleRect;
+    {
+        Locker locker { m_lock };
+        backingStore = m_backingStore;
+        visibleRect = m_tilesVisibleRect;
+    }
+    if (!backingStore)
+        return true;
+    std::optional<FloatRect> rect;
+    if (screen) {
+        rect = visibleRect;
+        if (m_target) {
+            auto& transform = m_target->toSurfaceTransform();
+            if (transform.isAffine() && !transform.isIdentity()) {
+                if (auto inverse = transform.inverse())
+                    rect = inverse->mapRect(*screen);
+            }
+        }
+    }
+    if (m_target && backingStore->hasPendingUpdates())
+        m_target->contentsChanged();
+    return backingStore->phoneProcessPendingUpdates(rect, onlyBlank, deadline, didUpdateTile);
+}
+#endif
 
 } // namespace WebCore
 

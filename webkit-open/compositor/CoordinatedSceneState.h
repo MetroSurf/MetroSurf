@@ -26,10 +26,13 @@
 #pragma once
 
 #if USE(COORDINATED_GRAPHICS)
+#include <WebCore/FloatRect.h>
 #include <WebCore/CoordinatedCompositionReason.h>
+#include <WebCore/FloatRect.h>
 #include <atomic>
 #include <wtf/HashSet.h>
 #include <wtf/Lock.h>
+#include <wtf/Seconds.h>
 #include <wtf/ThreadSafeRefCounted.h>
 
 namespace WebCore {
@@ -55,7 +58,7 @@ public:
 
     bool flush();
     void flushPendingState();
-    void flushCompositingState(const OptionSet<WebCore::CompositionReason>&, bool useSkia);
+    bool flushCompositingState(const OptionSet<WebCore::CompositionReason>&, bool useSkia, Seconds tileBudget = 0_s, const WebCore::FloatRect& screen = { }, Seconds screenBudget = 0_s, bool updatesWholeScreen = false, bool* screenIsFilled = nullptr, bool onlyUrgentTiles = false, bool contentHasMoved = false);
     void invalidate();
 
     void invalidateCommittedLayers();
@@ -86,6 +89,7 @@ public:
     size_t layerCount() const { return m_committedLayers.size() + 1; }
 private:
     std::atomic<unsigned> m_pendingTiles { 0 };
+    WebCore::FloatRect m_uncoveredRect;
     Lock m_stateLock;
 };
 

@@ -35,7 +35,7 @@ list(APPEND WTF_PUBLIC_HEADERS
     win/Win32Handle.h
 )
 
-if (WP81)
+if (METROSURF)
     list(APPEND WTF_SOURCES generic/RunLoopGeneric.cpp)
 else ()
     list(APPEND WTF_SOURCES win/RunLoopWin.cpp)

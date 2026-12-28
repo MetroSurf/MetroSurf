@@ -26,6 +26,7 @@
 #include "config.h"
 #include "MicrotaskQueue.h"
 
+#include "EngineHooks.h"
 #include "Debugger.h"
 #include "DeferTermination.h"
 #include "GlobalObjectMethodTable.h"
@@ -43,10 +44,6 @@
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
-
-#if defined(WP81)
-extern std::atomic<bool> g_wp81ScriptsBlocked;
-#endif
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(MicrotaskQueue);
 WTF_MAKE_COMPACT_TZONE_ALLOCATED_IMPL(MicrotaskDispatcher);
@@ -177,8 +174,8 @@ ALWAYS_INLINE std::pair<JSGlobalObject*, bool> MicrotaskQueue::drainImpl(JSGloba
     MicrotaskCallCache microtaskCallCache;
 
     while (!m_queue.isEmpty()) {
-#if defined(WP81)
-        if (g_wp81ScriptsBlocked.load(std::memory_order_relaxed)) [[unlikely]] {
+#if defined(METROSURF)
+        if (g_scriptsBlocked.load(std::memory_order_relaxed)) [[unlikely]] {
             clear();
             return { nullptr, true };
         }

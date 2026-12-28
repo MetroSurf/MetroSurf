@@ -27,6 +27,9 @@
 #include "config.h"
 #include "DOMTimer.h"
 
+#include <JavaScriptCore/EngineHooks.h>
+#include "PageHooks.h"
+
 #include "ContextDestructionObserverInlines.h"
 #include "DocumentEventLoop.h"
 #include "HTMLPlugInElement.h"
@@ -52,24 +55,6 @@
 #endif
 
 namespace WebCore {
-
-#if defined(WP81)
-}
-namespace JSC {
-extern double g_wp81MainThreadJSSeconds;
-}
-namespace WebCore {
-
-struct WP81LongTimer {
-    double jsSecondsAtSchedule { 0 };
-    Seconds extension;
-};
-static HashMap<const DOMTimer*, WP81LongTimer>& wp81LongTimers()
-{
-    static NeverDestroyed<HashMap<const DOMTimer*, WP81LongTimer>> timers;
-    return timers;
-}
-#endif
 
 static constexpr Seconds minIntervalForNonUserObservableChangeTimers { 1_s }; // Empirically determined to maximize battery life.
 static constexpr Seconds minIntervalForOneShotTimers { 0_ms };
@@ -209,13 +194,7 @@ DOMTimer::DOMTimer(ScriptExecutionContext& context, Function<void(ScriptExecutio
     }
 }
 
-DOMTimer::~DOMTimer()
-{
-#if defined(WP81)
-    if (isMainThread())
-        wp81LongTimers().remove(this);
-#endif
-}
+DOMTimer::~DOMTimer() = default;
 
 int DOMTimer::install(ScriptExecutionContext& context, std::unique_ptr<ScheduledAction> action, Seconds timeout, Type type)
 {
@@ -237,9 +216,9 @@ int DOMTimer::install(ScriptExecutionContext& context, Function<void(ScriptExecu
     } while (!context.addTimeout(timer->m_timeoutId, timer.get()));
 
     InspectorInstrumentation::didInstallTimer(context, timer->m_timeoutId, timeout, type == Type::SingleShot);
-#if defined(WP81)
-    if (type == Type::SingleShot && timeout >= 4_s && is<Document>(context))
-        wp81LongTimers().set(timer.ptr(), WP81LongTimer { JSC::g_wp81MainThreadJSSeconds, 0_s });
+#if defined(METROSURF)
+    if (type == Type::SingleShot && timeout >= 10_s && is<Document>(context))
+        timer->m_longTimer = makeUnique<LongTimer>(LongTimer { JSC::g_mainThreadJSSeconds, 0_s });
 #endif
 
     // Keep track of nested timer installs.
@@ -340,13 +319,13 @@ void DOMTimer::fired()
     ASSERT(scriptExecutionContext());
     Ref context = *scriptExecutionContext();
 
-#if defined(WP81)
-    if (auto longTimer = m_oneShot && isMainThread() ? wp81LongTimers().find(this) : wp81LongTimers().end(); longTimer != wp81LongTimers().end()) {
-        double now = JSC::g_wp81MainThreadJSSeconds;
-        Seconds extra = std::min(Seconds(now - longTimer->value.jsSecondsAtSchedule), m_originalInterval - longTimer->value.extension);
-        longTimer->value.jsSecondsAtSchedule = now;
+#if defined(METROSURF)
+    if (auto* longTimer = m_longTimer.get()) {
+        double now = JSC::g_mainThreadJSSeconds;
+        Seconds extra = std::min(Seconds(now - longTimer->jsSecondsAtSchedule), m_originalInterval - longTimer->extension);
+        longTimer->jsSecondsAtSchedule = now;
         if (extra > 250_ms) {
-            longTimer->value.extension += extra;
+            longTimer->extension += extra;
             m_timer = protect(context->eventLoop())->scheduleTask(extra, TaskSource::Timer, [weakThis = WeakPtr { *this }] {
                 if (RefPtr protectedThis = weakThis.get())
                     protectedThis->fired();

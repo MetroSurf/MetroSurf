@@ -27,6 +27,7 @@
 #include "CookieJar.h"
 
 #include "CookieUtil.h"
+#include "CookieWatcher.h"
 #include "Logging.h"
 #include "PublicSuffixStore.h"
 #include "RegistrableDomain.h"
@@ -35,6 +36,8 @@
 #include <wtf/FileHandle.h>
 #include <wtf/FileSystem.h>
 #include <wtf/MonotonicTime.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/RefCounted.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/URL.h>
 #include <wtf/Vector.h>
@@ -60,6 +63,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(CookieJarDB);
     "  httponly INTEGER NOT NULL DEFAULT 0,"\
     "  secure INTEGER NOT NULL DEFAULT 0,"\
     "  lastupdated INTEGER NOT NULL DEFAULT CURRENT_TIMESTAMP, "\
+    "  samesite INTEGER NOT NULL DEFAULT 0, "\
     "  UNIQUE(name, domain, path));"_s
 #define CREATE_DOMAIN_INDEX_SQL \
     "CREATE INDEX IF NOT EXISTS domain_index ON Cookie(domain);"_s
@@ -67,13 +71,17 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(CookieJarDB);
     "CREATE INDEX IF NOT EXISTS path_index ON Cookie(path);"_s
 #define SELECT_ALL_DOMAINS_SQL \
     "SELECT DISTINCT domain FROM Cookie;"_s
-#define CHECK_EXISTS_COOKIE_SQL \
-    "SELECT domain FROM Cookie WHERE ((domain = ?) OR (domain GLOB ?));"_s
+#define SELECT_COOKIES_OF_SITE_SQL \
+    "SELECT name, value, domain, path, expires, httponly, secure, session, samesite FROM Cookie "\
+    "WHERE (domain = ?1) OR (substr(domain, -length(?2)) = ?2) "\
+    "ORDER BY length(path) DESC, lastupdated, rowid;"_s
 #define CHECK_EXISTS_HTTPONLY_COOKIE_SQL \
     "SELECT name FROM Cookie WHERE (name = ?) AND (domain = ?) AND (path = ?) AND (httponly = 1);"_s
 #define SET_COOKIE_SQL \
-    "INSERT OR REPLACE INTO Cookie (name, value, domain, path, expires, size, session, httponly, secure) "\
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);"_s
+    "INSERT OR REPLACE INTO Cookie (name, value, domain, path, expires, size, session, httponly, secure, samesite) "\
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);"_s
+#define FIND_SECURE_COOKIE_SQL \
+    "SELECT domain, path FROM Cookie WHERE (name = ?) AND (secure = 1);"_s
 #define DELETE_COOKIE_BY_NAME_DOMAIN_PATH_SQL \
     "DELETE FROM Cookie WHERE name = ? AND domain = ? AND path = ?;"_s
 #define DELETE_COOKIE_BY_NAME_DOMAIN_SQL \
@@ -94,13 +102,55 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(CookieJarDB);
 static constexpr int schemaVersion = 1;
 
 
+class CookieJarDB::SiteCookies : public RefCounted<SiteCookies> {
+public:
+    static Ref<SiteCookies> create(const String& name, bool hasSubdomains) { return adoptRef(*new SiteCookies(name, hasSubdomains)); }
+
+    bool isSubdomain(const String& domain) const
+    {
+        return hasSubdomains && domain.length() > name.length() && domain.endsWith(name) && domain[domain.length() - name.length() - 1] == '.';
+    }
+
+    void append(Cookie&& cookie)
+    {
+        size += sizeof(Cookie) + cookie.name.sizeInBytes() + cookie.value.sizeInBytes() + cookie.domain.sizeInBytes() + cookie.path.sizeInBytes();
+        cookies.append(WTF::move(cookie));
+    }
+
+    const String name;
+    const bool hasSubdomains;
+    Vector<Cookie> cookies;
+    size_t size { sizeof(SiteCookies) };
+
+private:
+    SiteCookies(const String& name, bool hasSubdomains)
+        : name(name)
+        , hasSubdomains(hasSubdomains)
+    {
+    }
+};
+
+static Vector<CookieJarDB*>& allCookieDatabases()
+{
+    static NeverDestroyed<Vector<CookieJarDB*>> databases;
+    return databases;
+}
+
+void CookieJarDB::releaseMemory()
+{
+    for (auto* database : allCookieDatabases())
+        database->m_sites.clear();
+}
+
 CookieJarDB::CookieJarDB(const String& databasePath)
     : m_databasePath(databasePath)
 {
+    allCookieDatabases().append(this);
 }
 
 CookieJarDB::~CookieJarDB()
 {
+    allCookieDatabases().removeFirst(this);
     closeDatabase();
     m_database.setDidBeginCheckedPtrDeletion();
 }
@@ -170,10 +220,13 @@ bool CookieJarDB::openDatabase()
     }
 
     m_database.setSynchronous(SQLiteDatabase::SyncNormal);
+    if (auto statement = m_database.prepareStatementSlow("PRAGMA locking_mode=EXCLUSIVE"_s))
+        statement->step();
 
     // create prepared statements
     createPrepareStatement(SET_COOKIE_SQL);
-    createPrepareStatement(CHECK_EXISTS_COOKIE_SQL);
+    createPrepareStatement(SELECT_COOKIES_OF_SITE_SQL);
+    createPrepareStatement(FIND_SECURE_COOKIE_SQL);
     createPrepareStatement(CHECK_EXISTS_HTTPONLY_COOKIE_SQL);
     createPrepareStatement(DELETE_COOKIE_BY_NAME_DOMAIN_PATH_SQL);
     createPrepareStatement(DELETE_COOKIE_BY_NAME_DOMAIN_SQL);
@@ -185,6 +238,7 @@ bool CookieJarDB::openDatabase()
 
 void CookieJarDB::closeDatabase()
 {
+    m_sites.clear();
     if (m_database.isOpen()) {
         m_statements.clear();
         m_database.close();
@@ -198,8 +252,11 @@ void CookieJarDB::verifySchemaVersion()
 
     auto statement = m_database.prepareStatement("PRAGMA user_version"_s);
     int version = statement ? statement->columnInt(0) : 0;
-    if (version == schemaVersion)
+    if (version == schemaVersion) {
+        if (m_database.tableExists("Cookie"_s) && !m_database.prepareStatement("SELECT samesite FROM Cookie LIMIT 0"_s))
+            executeSQLStatement(m_database.prepareStatement("ALTER TABLE Cookie ADD COLUMN samesite INTEGER NOT NULL DEFAULT 0"_s));
         return;
+    }
 
     switch (version) {
         // Placeholder for schema version upgrade logic
@@ -224,6 +281,7 @@ void CookieJarDB::deleteAllTables()
     if (!m_database.isOpen())
         return;
 
+    m_sites.clear();
     m_database.clearAllTables();
 }
 
@@ -354,18 +412,79 @@ bool CookieJarDB::hasCookies(const URL& url)
     if (PublicSuffixStore::singleton().isPublicSuffix(host))
         return false;
 
-    RegistrableDomain registrableDomain { url };
-    auto& statement = preparedStatement(CHECK_EXISTS_COOKIE_SQL);
+    RefPtr site = cookiesOfSite(host, url);
+    return site && !site->cookies.isEmpty();
+}
 
-    if (CookieUtil::isIPAddress(host) || !host.contains('.') || registrableDomain.isEmpty()) {
-        statement.bindText(1, host);
-        statement.bindNull(2);
-    } else {
-        statement.bindText(1, registrableDomain.string());
-        statement.bindText(2, makeString("*."_s, registrableDomain.string()));
+static Cookie::SameSitePolicy sameSiteFromColumn(int value)
+{
+    if (value == static_cast<int>(Cookie::SameSitePolicy::Lax))
+        return Cookie::SameSitePolicy::Lax;
+    if (value == static_cast<int>(Cookie::SameSitePolicy::Strict))
+        return Cookie::SameSitePolicy::Strict;
+    return Cookie::SameSitePolicy::None;
+}
+
+RefPtr<CookieJarDB::SiteCookies> CookieJarDB::cookiesOfSite(const String& host, const URL& url)
+{
+    static constexpr size_t maximumSites = 64;
+    static constexpr size_t maximumSize = 512 * KB;
+
+    RegistrableDomain registrableDomain { url };
+    bool hasSubdomains = !CookieUtil::isIPAddress(host) && host.contains('.') && !registrableDomain.isEmpty();
+    const String& name = hasSubdomains ? registrableDomain.string() : host;
+
+    auto index = m_sites.findIf([&](auto& site) { return site->hasSubdomains == hasSubdomains && site->name == name; });
+    if (index != notFound) {
+        Ref site = m_sites[index];
+        if (index + 1 != m_sites.size()) {
+            m_sites.removeAt(index);
+            m_sites.append(site);
+        }
+        return site;
     }
 
-    return statement.step() == SQLITE_ROW;
+    auto& statement = preparedStatement(SELECT_COOKIES_OF_SITE_SQL);
+    statement.bindText(1, name);
+    if (hasSubdomains)
+        statement.bindText(2, makeString('.', name));
+    else
+        statement.bindNull(2);
+
+    Ref site = SiteCookies::create(name, hasSubdomains);
+    int result;
+    while ((result = statement.step()) == SQLITE_ROW) {
+        Cookie cookie;
+        cookie.name = statement.columnText(0);
+        cookie.value = statement.columnText(1);
+        cookie.domain = statement.columnText(2);
+        cookie.path = statement.columnText(3);
+        if (auto expires = statement.columnInt64(4))
+            cookie.expires = expires;
+        cookie.httpOnly = statement.columnInt(5) == 1;
+        cookie.secure = statement.columnInt(6) == 1;
+        cookie.session = statement.columnInt(7) == 1;
+        cookie.sameSite = sameSiteFromColumn(statement.columnInt(8));
+        site->append(WTF::move(cookie));
+    }
+    if (result != SQLITE_DONE)
+        return site;
+
+    size_t size = site->size;
+    for (auto& other : m_sites)
+        size += other->size;
+    while (!m_sites.isEmpty() && (size > maximumSize || m_sites.size() >= maximumSites)) {
+        size -= m_sites.first()->size;
+        m_sites.removeAt(0);
+    }
+    if (size <= maximumSize)
+        m_sites.append(site);
+    return site;
+}
+
+void CookieJarDB::forgetSitesWith(const String& domain)
+{
+    m_sites.removeAllMatching([&](auto& site) { return site->name == domain || site->isSubdomain(domain); });
 }
 
 std::optional<Vector<Cookie>> CookieJarDB::searchCookies(const URL& firstParty, const URL& requestUrl, const std::optional<bool>& httpOnly, const std::optional<bool>& secure, const std::optional<bool>& session)
@@ -384,67 +503,38 @@ std::optional<Vector<Cookie>> CookieJarDB::searchCookies(const URL& firstParty, 
     if (requestPath.isEmpty())
         requestPath = "/"_s;
 
-    RegistrableDomain registrableDomain { requestUrl };
-
-    auto pstmt = m_database.prepareStatement("SELECT name, value, domain, path, expires, httponly, secure, session FROM Cookie WHERE "\
-        "(NOT ((session = 0) AND (expires < ?)))"
-        "AND (httponly = COALESCE(NULLIF(?, -1), httponly)) "\
-        "AND (secure = COALESCE(NULLIF(?, -1), secure)) "\
-        "AND (session = COALESCE(NULLIF(?, -1), session)) "\
-        "AND ((domain = ?) OR (domain GLOB ?)) "\
-        "ORDER BY length(path) DESC, lastupdated"_s);
-    if (!pstmt)
+    RefPtr site = cookiesOfSite(requestHost, requestUrl);
+    if (!site)
         return std::nullopt;
 
-    pstmt->bindInt64(1, WallTime::now().secondsSinceEpoch().milliseconds());
-    pstmt->bindInt(2, httpOnly ? *httpOnly : -1);
-    pstmt->bindInt(3, secure ? *secure : -1);
-    pstmt->bindInt(4, session ? *session : -1);
-    pstmt->bindText(5, requestHost);
-
-    if (CookieUtil::isIPAddress(requestHost) || !requestHost.contains('.') || registrableDomain.isEmpty())
-        pstmt->bindNull(6);
-    else
-        pstmt->bindText(6, makeString("*."_s, registrableDomain.string()));
-
+    double now = std::floor(WallTime::now().secondsSinceEpoch().milliseconds());
     Vector<Cookie> results;
 
-    while (pstmt->step() == SQLITE_ROW) {
-
+    for (auto& cookie : site->cookies) {
         if (results.size() > MAX_COOKIE_PER_DOMAIN)
             break;
 
-        String cookieName = pstmt->columnText(0);
-        String cookieValue = pstmt->columnText(1);
-        String cookieDomain = pstmt->columnText(2).convertToASCIILowercase();
-        String cookiePath = pstmt->columnText(3);
-        double cookieExpires = (double)pstmt->columnInt64(4);
-        bool cookieHttpOnly = (pstmt->columnInt(5) == 1);
-        bool cookieSecure = (pstmt->columnInt(6) == 1);
-        bool cookieSession = (pstmt->columnInt(7) == 1);
+        if ((!cookie.session && cookie.expires.value_or(0) < now)
+            || (httpOnly && cookie.httpOnly != *httpOnly)
+            || (secure && cookie.secure != *secure)
+            || (session && cookie.session != *session)
+            || (cookie.domain != requestHost && !site->isSubdomain(cookie.domain)))
+            continue;
 
+        String cookieDomain = cookie.domain.convertToASCIILowercase();
         if (!CookieUtil::domainMatch(cookieDomain, requestHost))
             continue;
 
         // https://tools.ietf.org/html/rfc6265#section-5.1.4 "Paths and Path-Match"
-        bool isPathMatched = cookiePath == requestPath
-            || (requestPath.startsWith(cookiePath) && cookiePath.endsWith('/'))
-            || (requestPath.startsWith(cookiePath) && (requestPath.codeUnitAt(cookiePath.length()) == '/'));
+        bool isPathMatched = cookie.path == requestPath
+            || (requestPath.startsWith(cookie.path) && cookie.path.endsWith('/'))
+            || (requestPath.startsWith(cookie.path) && (requestPath.codeUnitAt(cookie.path.length()) == '/'));
 
         if (!isPathMatched)
             continue;
 
-        Cookie cookie;
-        cookie.name = cookieName;
-        cookie.value = cookieValue;
-        cookie.domain = cookieDomain;
-        cookie.path = cookiePath;
-        if (cookieExpires)
-            cookie.expires = cookieExpires;
-        cookie.httpOnly = cookieHttpOnly;
-        cookie.secure = cookieSecure;
-        cookie.session = cookieSession;
-        results.append(WTF::move(cookie));
+        results.append(cookie);
+        results.last().domain = WTF::move(cookieDomain);
     }
 
     return results;
@@ -456,7 +546,7 @@ Vector<Cookie> CookieJarDB::getAllCookies()
     if (!isEnabled() || !m_database.isOpen())
         return result;
 
-    auto pstmt = m_database.prepareStatement("SELECT name, value, domain, path, expires, httponly, secure, session FROM Cookie"_s);
+    auto pstmt = m_database.prepareStatement("SELECT name, value, domain, path, expires, httponly, secure, session, samesite FROM Cookie"_s);
     if (!pstmt)
         return result;
 
@@ -472,6 +562,7 @@ Vector<Cookie> CookieJarDB::getAllCookies()
         cookie.httpOnly = (pstmt->columnInt(5) == 1);
         cookie.secure = (pstmt->columnInt(6) == 1);
         cookie.session = (pstmt->columnInt(7) == 1);
+        cookie.sameSite = sameSiteFromColumn(pstmt->columnInt(8));
         result.append(WTF::move(cookie));
     }
     return result;
@@ -500,6 +591,21 @@ static bool checkSecureCookie(const Cookie& cookie)
     return true;
 }
 
+bool CookieJarDB::hidesSecureCookie(const Cookie& cookie)
+{
+    auto& statement = preparedStatement(FIND_SECURE_COOKIE_SQL);
+    statement.bindText(1, cookie.name);
+    while (statement.step() == SQLITE_ROW) {
+        auto domain = statement.columnText(0).convertToASCIILowercase();
+        auto path = statement.columnText(1);
+        auto host = [](const String& domain) { return domain.startsWith('.') ? domain.substring(1) : domain; };
+        bool isDomainMatched = CookieUtil::domainMatch(domain, host(cookie.domain)) || CookieUtil::domainMatch(cookie.domain, host(domain));
+        if (isDomainMatched && (cookie.path == path || (cookie.path.startsWith(path) && (path.endsWith('/') || cookie.path[path.length()] == '/'))))
+            return true;
+    }
+    return false;
+}
+
 bool CookieJarDB::canAcceptCookie(const Cookie& cookie, const URL& firstParty, const URL& url, CookieJarDB::Source source)
 {
     if (PublicSuffixStore::singleton().isPublicSuffix(cookie.domain))
@@ -515,8 +621,23 @@ bool CookieJarDB::canAcceptCookie(const Cookie& cookie, const URL& firstParty, c
     if (!checkCookieAcceptPolicy(firstParty, url))
         return false;
 
+    if (!url.protocolIs("https"_s) && !url.protocolIs("wss"_s) && (cookie.secure || hidesSecureCookie(cookie)))
+        return false;
+
+    if (cookie.sameSite != Cookie::SameSitePolicy::None && !firstParty.isEmpty() && RegistrableDomain { firstParty } != RegistrableDomain { url })
+        return false;
+
     return true;
 }
+
+#if defined(METROSURF)
+static CookieWatcher s_watcher;
+
+void setCookieWatcher(CookieWatcher watcher)
+{
+    s_watcher = watcher;
+}
+#endif
 
 bool CookieJarDB::setCookie(const Cookie& cookie)
 {
@@ -524,9 +645,10 @@ bool CookieJarDB::setCookie(const Cookie& cookie)
     static constexpr double maximumLifetime = 400.0 * 24 * 60 * 60 * msPerSecond;
     if (!cookie.session)
         expires = std::min(expires, WallTime::now().secondsSinceEpoch().milliseconds() + maximumLifetime);
-    if (!cookie.session && MonotonicTime::fromRawSeconds(expires / msPerSecond) <= MonotonicTime::now())
+    if (!cookie.session && WallTime::fromRawSeconds(expires / msPerSecond) <= WallTime::now())
         return deleteCookieInternal(cookie.name, cookie.domain, cookie.path);
 
+    forgetSitesWith(cookie.domain);
     auto& statement = preparedStatement(SET_COOKIE_SQL);
 
     // FIXME: We should have some eviction policy when a domain goes over MAX_COOKIE_PER_DOMAIN
@@ -539,7 +661,13 @@ bool CookieJarDB::setCookie(const Cookie& cookie)
     statement.bindInt(7, cookie.session ? 1 : 0);
     statement.bindInt(8, cookie.httpOnly ? 1 : 0);
     statement.bindInt(9, cookie.secure ? 1 : 0);
-    return checkSQLiteReturnCode(statement.step());
+    statement.bindInt(10, static_cast<int>(cookie.sameSite));
+    bool isSet = checkSQLiteReturnCode(statement.step());
+#if defined(METROSURF)
+    if (s_watcher && isSet)
+        s_watcher(cookie, false);
+#endif
+    return isSet;
 }
 
 bool CookieJarDB::setCookie(const URL& firstParty, const URL& url, const String& body, CookieJarDB::Source source, std::optional<Seconds> cappedLifetime)
@@ -611,12 +739,23 @@ bool CookieJarDB::deleteCookie(const String& url, const String& name)
 
 bool CookieJarDB::deleteCookieInternal(const String& name, const String& domain, const String& path)
 {
+    forgetSitesWith(domain);
     auto& statement = preparedStatement(path.isEmpty() ? DELETE_COOKIE_BY_NAME_DOMAIN_SQL : DELETE_COOKIE_BY_NAME_DOMAIN_PATH_SQL);
     statement.bindText(1, name);
     statement.bindText(2, domain);
     if (!path.isEmpty())
         statement.bindText(3, path);
-    return checkSQLiteReturnCode(statement.step());
+    bool isDone = checkSQLiteReturnCode(statement.step());
+#if defined(METROSURF)
+    if (s_watcher && isDone && m_database.lastChanges() > 0) {
+        Cookie cookie;
+        cookie.name = name;
+        cookie.domain = domain;
+        cookie.path = path;
+        s_watcher(cookie, true);
+    }
+#endif
+    return isDone;
 }
 
 bool CookieJarDB::deleteCookies(const String&)
@@ -628,6 +767,7 @@ bool CookieJarDB::deleteCookies(const String&)
 
 bool CookieJarDB::deleteCookiesForHostname(const String& hostname, IncludeHttpOnlyCookies includeHttpOnlyCookies)
 {
+    forgetSitesWith(hostname);
     auto& statement = preparedStatement(includeHttpOnlyCookies == IncludeHttpOnlyCookies::Yes ? DELETE_COOKIES_BY_DOMAIN_SQL : DELETE_COOKIES_BY_DOMAIN_EXCEPT_HTTP_ONLY_SQL);
     statement.bindText(1, hostname);
     return checkSQLiteReturnCode(statement.step());
@@ -638,6 +778,7 @@ bool CookieJarDB::deleteAllCookies()
     if (!isEnabled() || !m_database.isOpen())
         return false;
 
+    m_sites.clear();
     return executeSQLStatement(m_database.prepareStatement(DELETE_ALL_COOKIE_SQL));
 }
 

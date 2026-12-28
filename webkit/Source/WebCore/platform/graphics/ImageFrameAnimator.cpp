@@ -65,7 +65,7 @@ void ImageFrameAnimator::destroyDecodedData(bool destroyAll)
 {
     // Animated images over a certain size are considered large enough that we'll
     // only hang on to one frame at a time.
-#if defined(WP81)
+#if defined(METROSURF)
     static constexpr unsigned LargeAnimationCutoff = 2 * 1024 * 1024;
 #else
     static constexpr unsigned LargeAnimationCutoff = 30 * 1024 * 1024;

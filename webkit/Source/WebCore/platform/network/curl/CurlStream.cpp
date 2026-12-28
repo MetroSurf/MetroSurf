@@ -30,7 +30,7 @@
 #include "SharedBuffer.h"
 #include "SocketStreamError.h"
 #include <wtf/TZoneMallocInlines.h>
-#if defined(WP81)
+#if defined(METROSURF)
 #include <array>
 #endif
 
@@ -139,7 +139,7 @@ void CurlStream::tryToReceive()
     if (!m_curlHandle)
         return;
 
-#if defined(WP81)
+#if defined(METROSURF)
     std::array<uint8_t, kReceiveBufferSize> stackBuffer;
     size_t bytesReceived = 0;
 
@@ -160,7 +160,7 @@ void CurlStream::tryToReceive()
     if (!bytesReceived)
         destroyHandle();
 
-#if defined(WP81)
+#if defined(METROSURF)
     Vector<uint8_t> receiveBuffer(std::span<const uint8_t>(stackBuffer.data(), bytesReceived));
 #else
     receiveBuffer.resize(bytesReceived);

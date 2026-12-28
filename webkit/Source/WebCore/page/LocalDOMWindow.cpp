@@ -27,6 +27,7 @@
 #include "config.h"
 #include "LocalDOMWindow.h"
 
+#include "PageHooks.h"
 #include "BackForwardController.h"
 #include "BarProp.h"
 #include "CSSComputedStyleDeclaration.h"
@@ -37,6 +38,7 @@
 #include "ChromeClient.h"
 #include "CloseWatcherManager.h"
 #include "ComposedTreeIterator.h"
+#include "ContentBlocker.h"
 #include "ContentExtensionActions.h"
 #include "ContentExtensionRule.h"
 #include "ContentRuleListResults.h"
@@ -410,8 +412,10 @@ bool LocalDOMWindow::allowPopUp(LocalFrame& firstFrame)
             return false;
     }
 
-    return UserGestureIndicator::processingUserGesture()
-        || firstFrame.settings().javaScriptCanOpenWindowsAutomatically();
+    if (UserGestureIndicator::processingUserGesture() || firstFrame.settings().javaScriptCanOpenWindowsAutomatically())
+        return true;
+    RefPtr page = firstFrame.page();
+    return page && page->chrome().client().mayOpenPopupsWithoutGesture(firstFrame);
 }
 
 bool LocalDOMWindow::allowPopUp()
@@ -877,6 +881,10 @@ bool LocalDOMWindow::shouldHaveWebKitNamespaceForWorld(DOMWrapperWorld& world, J
 
     bool hasUserMessageHandler = false;
     userContentProvider->forEachUserMessageHandler([&](const UserMessageHandlerDescriptor& descriptor) {
+#ifdef METROSURF
+        if (!descriptor.isAvailableIn(*frame))
+            return;
+#endif
         if (&descriptor.world() == &world) {
             hasUserMessageHandler = true;
             return;
@@ -2987,6 +2995,10 @@ ExceptionOr<RefPtr<WindowProxy>> LocalDOMWindow::open(LocalDOMWindow& activeWind
     if (activeDocument->quirks().shouldOpenAsAboutBlank(urlStringToOpen))
         urlString = "about:blank"_s;
 
+#if defined(METROSURF)
+    if (RefPtr document = firstFrame->document(); document && ContentBlocker::current() && ContentBlocker::current()->shouldBlock(*document, document->encodingParseURL(urlString), ContentBlocker::Load::Popup))
+        return RefPtr<WindowProxy> { nullptr };
+#endif
 #if ENABLE(CONTENT_EXTENSIONS)
     RefPtr page = firstFrame->page();
     RefPtr firstFrameDocument = firstFrame->document();
@@ -3011,8 +3023,13 @@ ExceptionOr<RefPtr<WindowProxy>> LocalDOMWindow::open(LocalDOMWindow& activeWind
     if (!popupAllowed) {
         // Because FrameTree::findFrameForNavigation() returns true for empty strings, we must check for empty frame names.
         // Otherwise, illegitimate window.open() calls with no name will pass right through the popup blocker.
-        if (frameName.isEmpty() || !frame->loader().findFrameForNavigation(frameName, activeDocument.get()))
+        if (frameName.isEmpty() || !frame->loader().findFrameForNavigation(frameName, activeDocument.get())) {
+            RefPtr page = firstFrame->page();
+            RefPtr document = firstFrame->document();
+            if (page && document)
+                page->chrome().client().didBlockPopup(*firstFrame, document->encodingParseURL(urlString));
             return RefPtr<WindowProxy> { nullptr };
+        }
     }
 
     // Get the target frame for the special cases of _top and _parent.

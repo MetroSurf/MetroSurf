@@ -32,9 +32,7 @@
 
 namespace WebCore {
 
-#if defined(WP81)
-WEBCORE_EXPORT extern bool (*g_wp81LoadShaderProgram)(unsigned program, std::span<const char> vertex, std::span<const char> fragment);
-WEBCORE_EXPORT extern void (*g_wp81StoreShaderProgram)(unsigned program, std::span<const char> vertex, std::span<const char> fragment);
+#if defined(METROSURF)
 #endif
 
 #define TEXMAP_ATTRIBUTE_VARIABLES(macro) \
